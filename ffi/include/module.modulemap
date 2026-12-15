@@ -1,0 +1,4 @@
+module MustrFFI {
+    header "mustr.h"
+    export *
+}

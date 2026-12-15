@@ -8,3 +8,7 @@
 /.artifacts
 /tmp
 /LOCAL_TODO.md
+
+# macOS app
+/macos/vendor
+/macos/build

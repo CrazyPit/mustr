@@ -1,0 +1,136 @@
+import Foundation
+import MustrFFI
+
+// What the mustr library reports. See ffi/src/lib.rs for the source of truth.
+
+enum Activity: String, Codable { case idle, working, waiting, done }
+
+struct Agent: Codable, Equatable {
+    let id: String
+    let slug: String
+    let kind: String
+    /// The live pid holding the agent, wherever it was started.
+    let pid: Int32?
+    let activity: Activity?
+}
+
+struct Workspace: Codable, Equatable {
+    /// Survives renames and moves.
+    let id: String
+    let dir: String
+    let slug: String
+    let description: String?
+    let path: String
+    let agents: [Agent]
+}
+
+struct Project: Codable, Equatable {
+    let slug: String
+    let defaultAgent: String
+    let workspaces: [Workspace]
+}
+
+struct Snapshot: Codable, Equatable {
+    var projects: [Project] = []
+
+    func find(_ id: String) -> (Project, Workspace)? {
+        for p in projects {
+            if let ws = p.workspaces.first(where: { $0.id == id }) { return (p, ws) }
+        }
+        return nil
+    }
+}
+
+struct Source: Codable, Equatable {
+    let slug: String
+    let path: String
+    let git: Bool
+}
+
+struct WorkspaceDetail: Codable, Equatable {
+    struct Mount: Codable, Equatable {
+        let slug: String
+        let kind: String
+        let detail: String
+    }
+    let sources: [Mount]
+    let artifacts: [String]
+}
+
+struct Created: Codable {
+    let id: String?
+    let slug: String
+}
+
+struct MustrError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// The mustr library. Every call runs on one background queue, so file and git
+/// I/O never blocks the UI, and results come back on the main queue.
+final class Mustr {
+    static let shared = Mustr()
+
+    let root: String
+    /// The CLI bundled with the app; it launches agents and serves their hooks.
+    let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mustr").path
+
+    private let queue = DispatchQueue(label: "mustr.store", qos: .userInitiated)
+
+    private init() {
+        root = ProcessInfo.processInfo.environment["MUSTR_ROOT"]
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".mustr").path
+    }
+
+    func call<T: Decodable>(
+        _ op: String, _ args: [String: Any] = [:], as: T.Type,
+        then: @escaping (Result<T, Error>) -> Void
+    ) {
+        queue.async { [root] in
+            let result = Result { try Self.run(root, op, args) as T }
+            DispatchQueue.main.async { then(result) }
+        }
+    }
+
+    /// For requests whose answer does not matter, only whether they worked.
+    func call(_ op: String, _ args: [String: Any], then: @escaping (Error?) -> Void) {
+        call(op, args, as: Ignored.self) { result in
+            if case .failure(let error) = result { then(error) } else { then(nil) }
+        }
+    }
+
+    private struct Ignored: Decodable { init(from decoder: Decoder) {} }
+    private struct Reply<T: Decodable>: Decodable {
+        let ok: T?
+        let error: String?
+    }
+
+    private static func run<T: Decodable>(_ root: String, _ op: String, _ args: [String: Any]) throws -> T {
+        var request = args
+        request["op"] = op
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
+        guard let raw = mustr_call(root, body) else { throw MustrError(message: "no reply from mustr") }
+        defer { mustr_free(raw) }
+        let data = Data(bytes: raw, count: strlen(raw))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        // `{"ok": null}` is a success without a value.
+        if T.self == Ignored.self {
+            let reply = try decoder.decode(Reply<Ignored>.self, from: data)
+            if let message = reply.error { throw MustrError(message: message) }
+            return try decoder.decode(T.self, from: Data("{}".utf8))
+        }
+        let reply = try decoder.decode(Reply<T>.self, from: data)
+        if let message = reply.error { throw MustrError(message: message) }
+        guard let value = reply.ok else { throw MustrError(message: "empty reply from mustr") }
+        return value
+    }
+}
+
+extension Workspace {
+    /// The address every workspace request takes.
+    func target(in project: String) -> [String: Any] {
+        ["project": project, "dir": dir, "workspace": slug]
+    }
+}

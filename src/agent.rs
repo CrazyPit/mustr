@@ -132,6 +132,7 @@ pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &s
     }
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
     let _ = std::fs::remove_file(store.agent_lock_path(project, dir, workspace, slug));
+    crate::activity::clear(store, project, dir, workspace, slug);
     Ok(())
 }
 
@@ -275,6 +276,16 @@ pub fn running(
         let _ = std::fs::remove_file(&path);
         None
     }
+}
+
+/// Whether `pid` is a live process this user can signal.
+pub fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only performs the existence and permission checks.
+    // `pid > 0` keeps it from addressing a process group.
+    pid > 0 && unsafe { libc::kill(pid, 0) } == 0
 }
 
 /// Whether Claude has a transcript for `session_id` at `cwd`.
@@ -466,6 +477,16 @@ mod tests {
         set_session_id(&store, "proj", "main", "ws", "main", "sid").unwrap();
         let b = resolve(&store, "proj", "main", "ws", AgentKind::Codex, "main").unwrap();
         assert_eq!(b.session_id.as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn process_alive_tells_live_from_dead() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(0));
+        assert!(!process_alive(u32::MAX));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        assert!(!process_alive(child.id()));
     }
 
     #[test]

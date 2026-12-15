@@ -374,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "clap",
+ "libc",
  "owo-colors",
  "predicates",
  "serde",
@@ -383,6 +384,16 @@ dependencies = [
  "time",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "mustr-ffi"
+version = "0.1.0"
+dependencies = [
+ "mustr",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

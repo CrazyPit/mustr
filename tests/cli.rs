@@ -1431,3 +1431,125 @@ fn add_alias_a_creates_workspace() {
         .success()
         .stdout(contains("tb-9"));
 }
+
+/// Puts a stand-in `claude` first on PATH. It records its arguments, then runs
+/// `body`, so launches can be tested without the real CLI.
+#[cfg(unix)]
+fn fake_claude(cli: &Cli, body: &str) -> (std::ffi::OsString, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = cli._tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let args = cli._tmp.path().join("args");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{body}\n",
+        args.display()
+    );
+    let exe = bin.join("claude");
+    std::fs::write(&exe, script).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    (path, args)
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_open_track_installs_hooks_and_cleans_up() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let agents = cli.root.join("projects/proj/main/tb-1/agents");
+    let seen = cli._tmp.path().join("seen");
+    let (path, args) = fake_claude(
+        &cli,
+        &format!(
+            "echo \"$MUSTR_AGENT_STATE\" > '{}'; echo working > \"$MUSTR_AGENT_STATE\"",
+            seen.display()
+        ),
+    );
+
+    cli.cmd()
+        .env("PATH", path)
+        .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
+        .args(["--track", "--prompt", "do it"])
+        .assert()
+        .success();
+
+    let args = std::fs::read_to_string(args).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[0], "--settings");
+    assert!(args[1].contains("agent mark done"), "{}", args[1]);
+    assert_eq!(args.last(), Some(&"do it"), "the prompt stays positional");
+    assert_eq!(
+        std::fs::read_to_string(seen).unwrap().trim(),
+        agents.join("main.state").to_str().unwrap()
+    );
+    assert!(!agents.join("main.state").exists(), "cleared on exit");
+    assert!(!agents.join("main.lock").exists(), "cleared on exit");
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_open_without_track_passes_no_settings() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let (path, args) = fake_claude(&cli, "");
+    cli.cmd()
+        .env("PATH", path)
+        .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
+        .assert()
+        .success();
+    assert!(
+        !std::fs::read_to_string(args)
+            .unwrap()
+            .contains("--settings")
+    );
+}
+
+#[test]
+fn agent_mark_writes_state_only_for_a_tracked_agent() {
+    let cli = Cli::new();
+    let state = cli._tmp.path().join("main.state");
+
+    cli.cmd()
+        .env_remove("MUSTR_AGENT_STATE")
+        .args(["agent", "mark", "done"])
+        .assert()
+        .success()
+        .stdout("");
+    assert!(!cli.root.exists(), "marking needs no store");
+
+    cli.cmd()
+        .env("MUSTR_AGENT_STATE", &state)
+        .args(["agent", "mark", "waiting"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "waiting");
+
+    cli.cmd()
+        .env("MUSTR_AGENT_STATE", &state)
+        .args(["agent", "mark", "bogus"])
+        .assert()
+        .failure()
+        .stderr(contains("unknown agent activity"));
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_open_track_reports_a_failed_agent() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let (path, _) = fake_claude(&cli, "exit 7");
+    let open = |extra: &[&str]| {
+        cli.cmd()
+            .env("PATH", &path)
+            .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
+            .args(extra)
+            .assert()
+    };
+    open(&["--track"])
+        .failure()
+        .stderr(contains("claude failed (exit status: 7)"));
+    open(&[]).success();
+}

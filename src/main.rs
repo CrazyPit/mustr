@@ -8,7 +8,8 @@ use owo_colors::{OwoColorize, Stream};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use mustr::agent::{self, AgentKind};
+use mustr::activity::{self, Activity};
+use mustr::agent::{self, AgentKind, process_alive};
 use mustr::config::{Config, ProjectConfig};
 use mustr::context::{self, Context};
 use mustr::dir;
@@ -119,6 +120,16 @@ enum AgentCommand {
         /// Initial prompt the session starts working on
         #[arg(short = 'm', long = "prompt")]
         prompt: Option<String>,
+        /// Record what the agent is doing (working, waiting, done) for a GUI.
+        /// Only claude reports it
+        #[arg(long)]
+        track: bool,
+    },
+    /// Report an agent's activity (called by the hooks `open --track` installs)
+    #[command(hide = true)]
+    Mark {
+        /// idle, working, waiting or done
+        state: String,
     },
     /// List the project's agents (across all workspaces)
     #[command(alias = "ls")]
@@ -426,6 +437,15 @@ fn resolve_root() -> PathBuf {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    // Hooks run this on every turn from whatever directory the agent is in: it
+    // needs no store and no context, only the path it was given.
+    if let Some(Command::Agent {
+        command: AgentCommand::Mark { state },
+        ..
+    }) = &cli.command
+    {
+        return mark_activity(state);
+    }
     let store = Store::new(resolve_root());
     store.ensure()?;
     let ctx = current_context(&store);
@@ -513,6 +533,7 @@ fn run_agent(
             address,
             kind,
             prompt,
+            track,
         } => {
             // Default address is the `main` agent in the cwd/-w workspace.
             let address = address.unwrap_or_else(|| "main".to_string());
@@ -530,8 +551,9 @@ fn run_agent(
                 format!("unknown agent type '{kind_name}' (claude, codex, cursor)")
             })?;
             let agent = agent::resolve(store, &project, &dir, &ws, kind, &slug)?;
-            open_agent(store, &project, &dir, &ws, &agent, prompt.as_deref())?;
+            open_agent(store, &project, &dir, &ws, &agent, prompt.as_deref(), track)?;
         }
+        AgentCommand::Mark { state } => mark_activity(&state)?,
         AgentCommand::Close { address, force } => {
             let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
             match agent::close(store, &project, &dir, &ws, &slug, process_alive, |pid| {
@@ -559,6 +581,16 @@ fn run_agent(
     Ok(())
 }
 
+/// Records the activity a hook reported. Does nothing outside a tracked agent.
+fn mark_activity(state: &str) -> Result<(), Box<dyn Error>> {
+    let activity =
+        Activity::parse(state).ok_or_else(|| format!("unknown agent activity '{state}'"))?;
+    if let Some(path) = std::env::var_os(activity::STATE_ENV) {
+        activity::mark(std::path::Path::new(&path), activity)?;
+    }
+    Ok(())
+}
+
 /// Sends SIGTERM (or SIGKILL with `force`) to `pid`, output suppressed.
 fn kill_pid(pid: u32, force: bool) {
     let mut cmd = std::process::Command::new("kill");
@@ -574,7 +606,8 @@ fn kill_pid(pid: u32, force: bool) {
 
 /// Launches an agent as a child, holding a pid lock while it runs, then
 /// reconciles its session id. Refuses if a live process already holds it.
-/// `prompt` is handed to the agent CLI as its initial prompt.
+/// `prompt` is handed to the agent CLI as its initial prompt. `track` makes the
+/// agent report its activity through hooks.
 fn open_agent(
     store: &Store,
     project: &str,
@@ -582,6 +615,7 @@ fn open_agent(
     ws: &str,
     agent: &agent::Agent,
     prompt: Option<&str>,
+    track: bool,
 ) -> Result<(), Box<dyn Error>> {
     let slug = &agent.slug;
     if let Some(pid) = agent::running(store, project, dir, ws, slug, process_alive) {
@@ -623,7 +657,16 @@ fn open_agent(
         agent::set_session_id(store, project, dir, ws, slug, id)?;
     }
 
-    let (program, args) = agent::command(agent.kind, resume, session_id.as_deref(), prompt);
+    let (program, mut args) = agent::command(agent.kind, resume, session_id.as_deref(), prompt);
+    activity::clear(store, project, dir, ws, slug);
+    if track && agent.kind == AgentKind::Claude {
+        // Before the positional prompt, which must stay last.
+        let mustr = std::env::current_exe()?;
+        args.splice(
+            0..0,
+            ["--settings".to_string(), activity::claude_settings(&mustr)],
+        );
+    }
     eprintln!(
         "{} {} '{slug}'",
         if resume { "resuming" } else { "starting" },
@@ -632,12 +675,17 @@ fn open_agent(
     let mut child = std::process::Command::new(&program)
         .args(&args)
         .current_dir(&cwd)
+        .env(
+            activity::STATE_ENV,
+            store.agent_state_path(project, dir, ws, slug),
+        )
         .spawn()
         .map_err(|e| format!("failed to start {program}: {e}"))?;
     agent::write_lock(store, project, dir, ws, slug, child.id())?;
     let status = child.wait();
     agent::clear_lock(store, project, dir, ws, slug);
-    status.map_err(|e| format!("{program} exited abnormally: {e}"))?;
+    activity::clear(store, project, dir, ws, slug);
+    let status = status.map_err(|e| format!("{program} exited abnormally: {e}"))?;
 
     // Codex mints its own id; capture it for next time.
     if matches!(agent.kind, AgentKind::Codex)
@@ -645,6 +693,10 @@ fn open_agent(
         && let Some(id) = agent::codex_discover(&codex_home(), &cwd)?
     {
         agent::set_session_id(store, project, dir, ws, slug, &id)?;
+    }
+    // A GUI closes the terminal on success, so a failure must not look like one.
+    if track && !status.success() {
+        return Err(format!("{program} failed ({status})").into());
     }
     Ok(())
 }
@@ -984,17 +1036,6 @@ fn claude_home() -> PathBuf {
     }
     let home = std::env::var_os("HOME").expect("HOME environment variable is not set");
     PathBuf::from(home).join(".claude")
-}
-
-/// Whether `pid` is a live process, via `kill -0` (output suppressed).
-fn process_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 /// The context derived from the current working directory.

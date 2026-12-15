@@ -1,5 +1,5 @@
 [workspace]
-members = ["xtask"]
+members = ["ffi", "xtask"]
 resolver = "3"
 
 [package]
@@ -25,6 +25,7 @@ toml = "0.8"
 uuid = { version = "1", features = ["v7"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 thiserror = "2"
+libc = "0.2"
 owo-colors = { version = "4", features = ["supports-colors"] }
 
 [dev-dependencies]

@@ -360,6 +360,39 @@ worktree link intact as workspaces move around — `mustr` does it for you:
 
 ---
 
+## 🖥️ macOS app
+
+A native window over the same data: workspaces on the left, the selected one's
+agent on the right. Everything stays interchangeable with the CLI — the app calls
+the `mustr` library and launches agents with `mustr agent open`.
+
+```bash
+macos/build.sh                  # needs the Command Line Tools and rustup, no Xcode
+open macos/build/mustr.app
+```
+
+| Keys | |
+|---|---|
+| `⌘N` · `⇧⌘N` · `⇧⌘O` | new workspace · new project · add a source folder |
+| `⌘1`…`⌘9` · `⌥⌘↑` `⌥⌘↓` | go to a workspace · previous / next |
+| `⌘J` | next workspace that waits for you or has finished |
+| `⌘↩` · `⌘W` · `⌘T` | open the agent · stop it · add another agent |
+
+The dot shows what the agent is doing: blue works, orange waits for you, green
+finished while you were elsewhere. Claude reports this through hooks that
+`mustr agent open --track` passes for that session only; your settings files are
+not touched. Codex and Cursor show only whether they run.
+
+Terminals are rendered by libghostty and read your Ghostty config. Quitting the
+app stops its agents; their sessions resume the next time you open them.
+
+- `ffi/` — the library behind one C function that takes and returns JSON.
+- `macos/Sources/` — AppKit, no SwiftUI. Only `GhosttyRuntime.swift` and
+  `TerminalView.swift` touch libghostty, whose embedding API is unstable; the
+  build is pinned in `macos/scripts/fetch-ghostty.sh`.
+
+---
+
 ## 🛠️ Develop
 
 ```bash

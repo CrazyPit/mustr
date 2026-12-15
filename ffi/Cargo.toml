@@ -1,0 +1,19 @@
+[package]
+name = "mustr-ffi"
+version = "0.1.0"
+edition = "2024"
+description = "C bridge between the mustr library and the macOS app"
+license = "MIT"
+publish = false
+
+[lib]
+name = "mustr_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mustr = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

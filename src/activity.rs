@@ -1,0 +1,190 @@
+//! What a running agent is doing right now: working, waiting for the user, or
+//! finished with its turn. Agents report it themselves through hooks, so a GUI
+//! can watch one small file per agent instead of scraping terminal output.
+
+use std::path::Path;
+
+use crate::error::{Error, Result};
+use crate::store::Store;
+
+/// Environment variable that tells hooks which state file to write.
+pub const STATE_ENV: &str = "MUSTR_AGENT_STATE";
+
+/// The last thing an agent reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// Session is open, nothing was asked yet.
+    Idle,
+    /// Processing a prompt.
+    Working,
+    /// Blocked on the user: a permission prompt or a question.
+    Waiting,
+    /// Finished its turn.
+    Done,
+}
+
+impl Activity {
+    /// Parses a state name.
+    pub fn parse(s: &str) -> Option<Activity> {
+        match s {
+            "idle" => Some(Activity::Idle),
+            "working" => Some(Activity::Working),
+            "waiting" => Some(Activity::Waiting),
+            "done" => Some(Activity::Done),
+            _ => None,
+        }
+    }
+
+    /// State name, as stored on disk.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Activity::Idle => "idle",
+            Activity::Working => "working",
+            Activity::Waiting => "waiting",
+            Activity::Done => "done",
+        }
+    }
+}
+
+/// Records `activity` at `path`. Rewriting the same state is skipped, so a hook
+/// that fires on every tool call does not wake up file watchers.
+pub fn mark(path: &Path, activity: Activity) -> Result<()> {
+    if read_file(path) == Some(activity) {
+        return Ok(());
+    }
+    // The workspace may have been trashed under a live agent: never recreate it.
+    let parent_exists = path.parent().is_some_and(Path::is_dir);
+    if !parent_exists {
+        return Err(Error::io(
+            path,
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        ));
+    }
+    // Parallel tool calls fire hooks at once, so each writer needs its own temp
+    // file; `atomic_write` shares one name per record.
+    let tmp = path.with_extension(format!("state.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, activity.as_str()).map_err(|e| Error::io(&tmp, e))?;
+    std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
+}
+
+/// The agent's last reported activity, if it reports any. Only meaningful while
+/// the agent is running.
+pub fn read(store: &Store, project: &str, dir: &str, ws: &str, slug: &str) -> Option<Activity> {
+    read_file(&store.agent_state_path(project, dir, ws, slug))
+}
+
+/// Forgets the reported activity (idempotent).
+pub fn clear(store: &Store, project: &str, dir: &str, ws: &str, slug: &str) {
+    let _ = std::fs::remove_file(store.agent_state_path(project, dir, ws, slug));
+}
+
+fn read_file(path: &Path) -> Option<Activity> {
+    Activity::parse(std::fs::read_to_string(path).ok()?.trim())
+}
+
+/// Claude Code settings (for `--settings`) whose hooks report activity by
+/// running `<mustr> agent mark <state>`. They are added to the user's own hooks,
+/// not written to any settings file.
+pub fn claude_settings(mustr: &Path) -> String {
+    let hook = |state: Activity| {
+        let command = format!(
+            "{} agent mark {}",
+            shell_quote(&mustr.to_string_lossy()),
+            state.as_str()
+        );
+        serde_json::json!([{ "type": "command", "command": command, "timeout": 5 }])
+    };
+    let any = |state| serde_json::json!([{ "hooks": hook(state) }]);
+
+    serde_json::json!({
+        "hooks": {
+            "SessionStart": any(Activity::Idle),
+            "UserPromptSubmit": any(Activity::Working),
+            "PreToolUse": [
+                { "matcher": "AskUserQuestion|ExitPlanMode", "hooks": hook(Activity::Waiting) },
+            ],
+            "PostToolUse": any(Activity::Working),
+            "Notification": [
+                { "matcher": "permission_prompt|elicitation_dialog", "hooks": hook(Activity::Waiting) },
+                // Esc interrupts a turn without a Stop hook; this catches up.
+                { "matcher": "idle_prompt", "hooks": hook(Activity::Done) },
+            ],
+            "Stop": any(Activity::Done),
+        }
+    })
+    .to_string()
+}
+
+/// Quotes `s` for `/bin/sh`.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_roundtrip() {
+        for a in [
+            Activity::Idle,
+            Activity::Working,
+            Activity::Waiting,
+            Activity::Done,
+        ] {
+            assert_eq!(Activity::parse(a.as_str()), Some(a));
+        }
+        assert_eq!(Activity::parse("nope"), None);
+    }
+
+    #[test]
+    fn mark_read_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path());
+        let path = store.agent_state_path("p", "main", "ws", "main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        assert_eq!(read(&store, "p", "main", "ws", "main"), None);
+        mark(&path, Activity::Working).unwrap();
+        assert_eq!(
+            read(&store, "p", "main", "ws", "main"),
+            Some(Activity::Working)
+        );
+        clear(&store, "p", "main", "ws", "main");
+        assert_eq!(read(&store, "p", "main", "ws", "main"), None);
+        clear(&store, "p", "main", "ws", "main"); // idempotent
+    }
+
+    #[test]
+    fn mark_same_state_leaves_the_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("main.state");
+        mark(&path, Activity::Working).unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        mark(&path, Activity::Working).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn mark_does_not_recreate_a_missing_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gone").join("agents").join("main.state");
+        assert!(mark(&path, Activity::Done).is_err());
+        assert!(!tmp.path().join("gone").exists());
+    }
+
+    #[test]
+    fn claude_settings_are_json_with_a_quoted_binary() {
+        let raw = claude_settings(Path::new("/Apps/My App's/mustr"));
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            r"'/Apps/My App'\''s/mustr' agent mark done"
+        );
+        assert_eq!(v["hooks"]["Notification"].as_array().unwrap().len(), 2);
+    }
+}
