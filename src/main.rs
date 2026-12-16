@@ -419,6 +419,14 @@ enum ProjectCommand {
         #[arg(long)]
         unset: bool,
     },
+    /// Limit a project to the one workspace it has; the app then shows it as one
+    Single {
+        /// Project slug (defaults to the selected project)
+        slug: Option<String>,
+        /// Allow more workspaces again
+        #[arg(long)]
+        off: bool,
+    },
     /// List projects
     #[command(alias = "ls")]
     List,
@@ -1644,6 +1652,15 @@ fn run_project(
                 }
             }
         }
+        ProjectCommand::Single { slug, off } => {
+            let slug = resolve_project(store, ctx, slug)?;
+            project::set_single_workspace(store, &slug, !off)?;
+            if off {
+                println!("Project {slug} can have many workspaces");
+            } else {
+                println!("Project {slug} is limited to a single workspace");
+            }
+        }
         ProjectCommand::List => print_list(store, ctx)?,
     }
     Ok(())
@@ -1692,7 +1709,10 @@ fn print_list(store: &Store, ctx: &Context) -> Result<(), Box<dyn Error>> {
         let is_current = current == Some(project.slug.as_str());
         let marker = if is_current { "★" } else { " " };
         let slug = format!("{:<width$}", project.slug, width = slug_width);
-        let age = age_label(&project.created_at, now);
+        let mut age = age_label(&project.created_at, now);
+        if project.single_workspace {
+            age.push_str(" · single workspace");
+        }
 
         println!(
             "  {} {}  {}",

@@ -377,6 +377,36 @@ fn with_project() -> Cli {
 }
 
 #[test]
+fn project_single_limits_it_to_one_workspace() {
+    let cli = with_project();
+    let run = |args: &[&str]| cli.cmd().args(args).assert();
+    run(&["project", "single"])
+        .failure()
+        .stderr(contains("exactly one"));
+    run(&["w", "add", "only"]).success();
+    run(&["project", "list"])
+        .success()
+        .stdout(contains("single workspace").not());
+
+    run(&["project", "single"]).success();
+    run(&["project", "list"])
+        .success()
+        .stdout(contains("single workspace"));
+    run(&["w", "add", "more"])
+        .failure()
+        .stderr(contains("limited to a single workspace"));
+
+    run(&["project", "single", "proj", "--off"]).success();
+    run(&["w", "add", "more"]).success();
+    run(&["project", "single", "proj"])
+        .failure()
+        .stderr(contains("has 2 workspaces"));
+    run(&["project", "single", "ghost"])
+        .failure()
+        .stderr(contains("not found"));
+}
+
+#[test]
 fn ws_add_lists_with_description_and_prefix() {
     let cli = with_project();
     cli.cmd()

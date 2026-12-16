@@ -41,6 +41,11 @@ enum Request {
     AddProject {
         name: String,
     },
+    /// Limits a project to the one workspace it has, or lifts the limit.
+    SetSingleWorkspace {
+        project: String,
+        on: bool,
+    },
     AddSource {
         project: String,
         path: String,
@@ -114,6 +119,7 @@ enum Request {
 struct ProjectView {
     slug: String,
     default_agent: String,
+    single_workspace: bool,
     workspaces: Vec<WorkspaceView>,
 }
 
@@ -161,6 +167,10 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
         Request::AddProject { name } => {
             let p = project::add(store, &name).map_err(text)?;
             Ok(json!({ "slug": p.slug }))
+        }
+        Request::SetSingleWorkspace { project, on } => {
+            project::set_single_workspace(store, &project, on).map_err(text)?;
+            Ok(Value::Null)
         }
         Request::AddSource { project, path } => {
             let s = source::add(store, &project, &path, None).map_err(text)?;
@@ -309,6 +319,7 @@ fn snapshot(store: &Store) -> Outcome<Value> {
         projects.push(ProjectView {
             slug: p.slug,
             default_agent,
+            single_workspace: p.single_workspace,
             workspaces,
         });
     }
@@ -545,6 +556,27 @@ mod tests {
         }));
         assert_eq!(detail["sources"][0]["kind"], "worktree");
         assert_eq!(detail["sources"][0]["detail"], "починить-логин");
+    }
+
+    #[test]
+    fn a_project_can_be_limited_to_its_single_workspace() {
+        let root = Root::new();
+        let single = |on: bool| json!({"op": "set_single_workspace", "project": "p", "on": on});
+        let add = |name: &str| json!({"op": "add_workspace", "project": "p", "name": name, "agent": "claude"});
+        let shown =
+            || root.ok(json!({"op": "snapshot"}))["projects"][0]["single_workspace"].clone();
+        root.ok(json!({"op": "add_project", "name": "p"}));
+        assert!(root.err(single(true)).contains("exactly one"));
+        root.ok(add("x"));
+        assert_eq!(shown(), false);
+
+        root.ok(single(true));
+        assert_eq!(shown(), true);
+        assert!(root.err(add("y")).contains("single workspace"));
+
+        root.ok(single(false));
+        assert_eq!(shown(), false);
+        root.ok(add("y"));
     }
 
     #[test]

@@ -64,6 +64,7 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         table.refusesFirstResponder = true  // typing always belongs to the terminal
         table.menu = NSMenu()
         table.menu!.delegate = self
+        table.menu!.autoenablesItems = false
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -144,6 +145,10 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
             return view
         }
     }
+
+    #if DEBUG
+        var debugRows: [SidebarRow] { rows }
+    #endif
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

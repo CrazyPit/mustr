@@ -36,6 +36,12 @@ pub enum Error {
     #[error("'{slug}' is a reserved folder and cannot be modified")]
     Reserved { slug: String },
 
+    #[error("project '{project}' is limited to a single workspace")]
+    SingleWorkspace { project: String },
+
+    #[error("project '{project}' has {count} workspaces, single workspace mode needs exactly one")]
+    NotSingle { project: String, count: usize },
+
     #[error("{path}: {reason}")]
     InvalidSource { path: PathBuf, reason: String },
 

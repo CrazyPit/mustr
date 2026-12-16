@@ -29,6 +29,10 @@ mustr a ls -p webapp         # agents, and which of them run
 mustr path tb-123 -p webapp  # a workspace's folder
 ```
 
+A project marked `single workspace` in `mustr project ls` keeps all its work in the
+workspace it has, and takes no other. Open another agent there instead. Do not lift
+the limit (`mustr project single <project> --off`) unless the user asks.
+
 ## Start a task in its own workspace
 
 ```bash

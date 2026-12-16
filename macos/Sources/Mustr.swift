@@ -31,7 +31,18 @@ struct Workspace: Codable, Equatable {
 struct Project: Codable, Equatable {
     let slug: String
     let defaultAgent: String
+    /// Takes no second workspace.
+    let singleWorkspace: Bool
     let workspaces: [Workspace]
+
+    /// The workspace that is shown as the project itself.
+    var only: Workspace? { singleWorkspace && workspaces.count == 1 ? workspaces[0] : nil }
+    var takesWorkspaces: Bool { !singleWorkspace || workspaces.isEmpty }
+
+    /// What to call a workspace of this project, from the project down.
+    func path(to ws: Workspace) -> [String] {
+        only != nil ? [slug] : [slug, ws.dir == "main" ? ws.slug : ws.dir + "/" + ws.slug]
+    }
 }
 
 struct Snapshot: Codable, Equatable {

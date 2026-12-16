@@ -247,7 +247,13 @@ mustr project rename <slug> <new>
 mustr project rm <slug> --yes
 mustr project default <slug>       # fallback project when outside any project
 mustr project default              # show it (--unset to clear)
+mustr project single <slug>        # limit it to the one workspace it has (--off to lift)
 ```
+
+Small projects often need just one workspace. In single workspace mode `mustr`
+refuses to add a second one, or to bring one back from the trash, and the app shows
+the project and its workspace as one entry. It can be turned on while the project has
+exactly one workspace outside the trash.
 </details>
 
 <details>
@@ -410,6 +416,10 @@ tab to move it: the order is kept in the agent records (`agents/<name>.toml`), s
 
 Agents are looked up on `PATH`, then where their installers put them: `~/.local/bin`,
 inside the Codex app, and among the Cursor app's data.
+
+A project of one workspace can be shown as just that: right-click the project and
+choose Single Workspace. It moves to the top of the sidebar as a single entry under
+the project's name; the same item in its menu turns the mode off.
 
 Settings hold the theme, and whether going to a workspace or a tab starts its agent.
 Claude follows the theme (`"theme": "auto"`, for that session only), unless your own

@@ -19,6 +19,10 @@ pub struct Project {
     pub slug: String,
     /// Creation time, RFC3339. Survives renames.
     pub created_at: String,
+    /// The project is one workspace: no second one can be added, and the app
+    /// shows the two as one. Set with [`set_single_workspace`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_workspace: bool,
 }
 
 /// Creates a project. `input` is slugified into the folder name. Errors if
@@ -42,6 +46,7 @@ pub fn add(store: &Store, input: &str) -> Result<Project> {
         id: uuid::Uuid::now_v7().to_string(),
         slug,
         created_at: now_rfc3339(),
+        single_workspace: false,
     };
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     write_manifest(store, &project)?;
@@ -117,7 +122,28 @@ pub fn rename(store: &Store, slug: &str, new: &str) -> Result<Project> {
     read_manifest(store, &new_slug)
 }
 
-fn read_manifest(store: &Store, slug: &str) -> Result<Project> {
+/// Turns single workspace mode on or off. It can only be turned on while the
+/// project has exactly one workspace outside `trash`.
+pub fn set_single_workspace(store: &Store, slug: &str, on: bool) -> Result<Project> {
+    let mut project = read_manifest(store, slug)?;
+    if project.single_workspace == on {
+        return Ok(project);
+    }
+    if on {
+        let count = crate::workspace::list(store, slug, None, false)?.len();
+        if count != 1 {
+            return Err(Error::NotSingle {
+                project: slug.to_string(),
+                count,
+            });
+        }
+    }
+    project.single_workspace = on;
+    write_manifest(store, &project)?;
+    Ok(project)
+}
+
+pub(crate) fn read_manifest(store: &Store, slug: &str) -> Result<Project> {
     let path = store.project_manifest_path(slug);
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
@@ -290,6 +316,44 @@ mod tests {
         let (_tmp, store) = store();
         assert!(matches!(
             rename(&store, "ghost", "Whatever"),
+            Err(Error::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn single_workspace_needs_exactly_one_active_workspace() {
+        let (_tmp, store) = store();
+        add(&store, "Alpha").unwrap();
+        let on = || set_single_workspace(&store, "alpha", true);
+        let ws = |dir, slug| crate::workspace::add(&store, "alpha", dir, slug, None).unwrap();
+
+        assert!(matches!(on(), Err(Error::NotSingle { count: 0, .. })));
+        ws("main", "one");
+        ws("pinned", "two");
+        assert!(matches!(on(), Err(Error::NotSingle { count: 2, .. })));
+        assert!(!read_manifest(&store, "alpha").unwrap().single_workspace);
+
+        // What is in the trash does not count.
+        crate::workspace::remove(&store, "alpha", "pinned", "two", false).unwrap();
+        assert!(on().unwrap().single_workspace);
+        assert!(read_manifest(&store, "alpha").unwrap().single_workspace);
+    }
+
+    #[test]
+    fn single_workspace_can_be_repeated_turned_off_and_survives_rename() {
+        let (_tmp, store) = store();
+        let original = add(&store, "Alpha").unwrap();
+        crate::workspace::add(&store, "alpha", "main", "one", None).unwrap();
+
+        set_single_workspace(&store, "alpha", true).unwrap();
+        set_single_workspace(&store, "alpha", true).unwrap();
+        assert!(rename(&store, "alpha", "Beta").unwrap().single_workspace);
+
+        let off = set_single_workspace(&store, "beta", false).unwrap();
+        assert!(!off.single_workspace);
+        assert_eq!(off.id, original.id);
+        assert!(matches!(
+            set_single_workspace(&store, "ghost", true),
             Err(Error::NotFound { .. })
         ));
     }

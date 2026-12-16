@@ -96,6 +96,34 @@
                 } else if let item = items.first(where: { $0.title == p[1] }) {
                     NSApp.sendAction(item.action!, to: item.target, from: item)
                 }
+            case "rows":
+                print("rows:", main.debugRows.map { row -> String in
+                    switch row {
+                    case .project(let slug): return "[\(slug)]"
+                    case .workspace(_, let name, _, _, let index): return "\(index) \(name)"
+                    }
+                })
+            case "rowmenu":  // rowmenu <project header or workspace name> [<item>]
+                let p = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                let row = main.debugRows.first {
+                    switch $0 {
+                    case .project(let slug): return "[\(slug)]" == p[0]
+                    case .workspace(_, let name, _, _, _): return name == p[0]
+                    }
+                }
+                guard let row else { return print("no row \(p[0])") }
+                let items = main.debugRowMenu(row)
+                if p.count == 1 {
+                    print("menu:", items.map {
+                        $0.isSeparatorItem
+                            ? "—" : $0.title + ($0.state == .on ? " ✓" : "") + ($0.isEnabled ? "" : " (off)")
+                    })
+                } else if let item = items.first(where: { $0.title == p[1] }), item.isEnabled {
+                    NSApp.sendAction(item.action!, to: item.target, from: item)
+                }
+            case "valid":  // valid <action>: whether the main menu offers it
+                let item = NSMenuItem(title: "", action: NSSelectorFromString(arg + ":"), keyEquivalent: "")
+                print("\(arg):", main.validateMenuItem(item))
             case "answer":  // answer <text>: fills in the sheet's field and confirms
                 guard let sheet = main.window?.attachedSheet else { return print("no sheet") }
                 (sheet.firstResponder as? NSTextView)?.string = arg

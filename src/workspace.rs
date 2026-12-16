@@ -106,6 +106,9 @@ pub fn add(
             slug: slug.to_string(),
         });
     }
+    if dir != "trash" {
+        ensure_room(store, project)?;
+    }
     let ws = Workspace {
         id: uuid::Uuid::now_v7().to_string(),
         slug: slug.to_string(),
@@ -229,6 +232,7 @@ pub fn rename(
 
 /// Moves a workspace to `target_dir` (which must exist), auto-suffixing on a
 /// name clash. Returns the final slug. Moving to the same dir is a no-op.
+/// Bringing one back from `trash` counts as adding it.
 pub fn move_to_dir(
     store: &Store,
     project: &str,
@@ -247,6 +251,9 @@ pub fn move_to_dir(
     ensure_dir(store, project, &target)?;
     if target == dir {
         return Ok(slug.to_string());
+    }
+    if dir == "trash" {
+        ensure_room(store, project)?;
     }
 
     let final_slug = available_slug(store, project, &target, slug);
@@ -350,6 +357,18 @@ fn ensure_dir(store: &Store, project: &str, dir: &str) -> Result<()> {
     }
 }
 
+/// Errors when the project is limited to a single workspace and has it already.
+fn ensure_room(store: &Store, project: &str) -> Result<()> {
+    if crate::project::read_manifest(store, project)?.single_workspace
+        && !list(store, project, None, false)?.is_empty()
+    {
+        return Err(Error::SingleWorkspace {
+            project: project.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// First free slug in `dir`: `slug`, else `slug-2`, `slug-3`, …
 fn available_slug(store: &Store, project: &str, dir: &str, slug: &str) -> String {
     if !store.workspace_path(project, dir, slug).exists() {
@@ -443,6 +462,31 @@ mod tests {
             parse_address("trash/tb-123"),
             ("trash".into(), "tb-123".into())
         );
+    }
+
+    #[test]
+    fn a_single_workspace_project_takes_no_second_one() {
+        let (_tmp, store) = project_store();
+        let full = |r: Result<()>| assert!(matches!(r, Err(Error::SingleWorkspace { .. })));
+        add_ws(&store, "main", "old");
+        remove(&store, "proj", "main", "old", false).unwrap();
+        add_ws(&store, "main", "only");
+        crate::project::set_single_workspace(&store, "proj", true).unwrap();
+
+        full(add(&store, "proj", "main", "x", None).map(drop));
+        full(add(&store, "proj", "pinned", "x", None).map(drop));
+        full(move_to_dir(&store, "proj", "trash", "old", "main").map(drop));
+        assert_eq!(slugs(&store, Some("trash")), ["old"]);
+
+        // The one it has can still be moved, renamed and replaced.
+        move_to_dir(&store, "proj", "main", "only", "pinned").unwrap();
+        rename(&store, "proj", "pinned", "only", Some("sole"), None).unwrap();
+        remove(&store, "proj", "pinned", "sole", false).unwrap();
+        move_to_dir(&store, "proj", "trash", "old", "main").unwrap();
+        full(add(&store, "proj", "main", "x", None).map(drop));
+
+        crate::project::set_single_workspace(&store, "proj", false).unwrap();
+        add_ws(&store, "main", "x");
     }
 
     #[test]
