@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::order::{Arranged, arrange};
-use crate::slug::slugify;
+use crate::slug::{slugify, title};
 use crate::store::{Store, atomic_write, now_rfc3339};
 
 /// A project: a container folder under `~/.mustr/projects/<slug>/`.
@@ -24,9 +24,20 @@ pub struct Project {
     /// shows the two as one. Set with [`set_single_workspace`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_workspace: bool,
+    /// The name to show instead of the slug. Renaming this way moves no folder, so
+    /// it works while agents run and their sessions stay resumable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Place among the projects once the user arranged them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+}
+
+impl Project {
+    /// What to call it on screen.
+    pub fn name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.slug)
+    }
 }
 
 impl Arranged for Project {
@@ -61,6 +72,7 @@ pub fn add(store: &Store, input: &str) -> Result<Project> {
         slug,
         created_at: now_rfc3339(),
         single_workspace: false,
+        title: None,
         order: None,
     };
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
@@ -116,8 +128,8 @@ pub fn remove(store: &Store, slug: &str) -> Result<()> {
     Ok(())
 }
 
-/// Renames a project, re-slugging from the new name. Preserves `id` and
-/// `created_at`.
+/// Renames a project's folder, re-slugging from the new name, and drops its title.
+/// Preserves `id` and `created_at`.
 pub fn rename(store: &Store, slug: &str, new: &str) -> Result<Project> {
     if !store.project_dir(slug).exists() {
         return Err(Error::NotFound {
@@ -132,7 +144,7 @@ pub fn rename(store: &Store, slug: &str, new: &str) -> Result<Project> {
         });
     }
     if new_slug == slug {
-        return read_manifest(store, slug);
+        return set_title(store, slug, "");
     }
 
     let new_dir = store.project_dir(&new_slug);
@@ -143,7 +155,18 @@ pub fn rename(store: &Store, slug: &str, new: &str) -> Result<Project> {
         });
     }
     std::fs::rename(store.project_dir(slug), &new_dir).map_err(|e| Error::io(&new_dir, e))?;
-    read_manifest(store, &new_slug)
+    set_title(store, &new_slug, "")
+}
+
+/// Sets the name to show for a project; a blank one goes back to the slug.
+pub fn set_title(store: &Store, slug: &str, input: &str) -> Result<Project> {
+    let mut project = read_manifest(store, slug)?;
+    let title = title(input, slug);
+    if project.title != title {
+        project.title = title;
+        write_manifest(store, &project)?;
+    }
+    Ok(project)
 }
 
 /// Turns single workspace mode on or off. It can only be turned on while the
@@ -354,6 +377,25 @@ mod tests {
         assert_eq!(renamed.created_at, original.created_at);
         assert!(!store.project_dir("fix-login").exists());
         assert!(store.project_manifest_path("login-fixes").is_file());
+    }
+
+    #[test]
+    fn a_title_changes_the_name_but_not_the_folder() {
+        let (_tmp, store) = store();
+        add(&store, "alpha").unwrap();
+        assert_eq!(read_manifest(&store, "alpha").unwrap().name(), "alpha");
+        set_title(&store, "alpha", "My App").unwrap();
+        let p = read_manifest(&store, "alpha").unwrap();
+        assert_eq!((p.name(), p.slug.as_str()), ("My App", "alpha"));
+        assert_eq!(set_title(&store, "alpha", " ").unwrap().name(), "alpha");
+
+        // A new folder name is what the user wants to see from then on.
+        set_title(&store, "alpha", "My App").unwrap();
+        assert_eq!(rename(&store, "alpha", "beta").unwrap().name(), "beta");
+        assert!(matches!(
+            set_title(&store, "ghost", "x"),
+            Err(Error::NotFound { .. })
+        ));
     }
 
     #[test]

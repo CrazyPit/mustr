@@ -27,7 +27,8 @@ enum Status: Int, Comparable {
 }
 
 enum SidebarRow: Equatable {
-    case project(String)
+    /// `status` is for what is folded away under the header.
+    case project(slug: String, name: String, folded: Bool, status: Status)
     /// `only`: it is shown as its project, which has no header then.
     case workspace(id: String, name: String, detail: String, status: Status, index: Int, only: Bool)
     /// Parts a project without a header from the one above.
@@ -35,7 +36,7 @@ enum SidebarRow: Equatable {
 
     var id: String {
         switch self {
-        case .project(let slug): return "project/" + slug
+        case .project(let slug, _, _, _): return "project/" + slug
         case .workspace(let id, _, _, _, _, _): return id
         case .gap(let id): return "gap/" + id
         }
@@ -58,6 +59,9 @@ enum SidebarRow: Equatable {
 final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((String) -> Void)?
     var onNewWorkspace: ((_ project: String) -> Void)?
+    /// Hides or shows a project's workspaces.
+    var onFold: ((_ project: String) -> Void)?
+    var onRename: ((SidebarRow, _ name: String) -> Void)?
     /// Rows that can change places with each other, in their new order.
     var onArrange: (([SidebarRow]) -> Void)?
     /// Fills the context menu for a row id.
@@ -66,6 +70,9 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
     private let table = NSTableView()
     private var rows: [SidebarRow] = []
     private var updating = false
+    /// A name is being changed; what arrives meanwhile is shown after that.
+    private var renaming = false
+    private var waiting: (rows: [SidebarRow], selected: String?)?
 
     override func loadView() {
         table.style = .sourceList
@@ -79,6 +86,8 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         table.dataSource = self
         table.delegate = self
         table.refusesFirstResponder = true  // typing always belongs to the terminal
+        table.target = self
+        table.doubleAction = #selector(doubleClicked)
         table.registerForDraggedTypes([Self.dragged])
         table.setDraggingSourceOperationMask(.move, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
@@ -92,6 +101,9 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         view = ChromeView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
@@ -109,6 +121,10 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func show(_ content: [SidebarRow], selected: String?) {
+        guard !renaming else {
+            waiting = (content, selected)
+            return
+        }
         updating = true
         defer { updating = false }
         var new: [SidebarRow] = []
@@ -169,9 +185,11 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
             return new
         }
         switch rows[row] {
-        case .project(let slug):
+        case .project(let slug, let name, let folded, let status):
             let view = cell(ProjectCell.self)
-            view.show(slug) { [weak self] in self?.onNewWorkspace?(slug) }
+            view.show(name, folded: folded, status: status)
+            view.onAdd = { [weak self] in self?.onNewWorkspace?(slug) }
+            view.onFold = { [weak self] in self?.onFold?(slug) }
             return view
         case .gap: return nil
         case .workspace(_, let name, let detail, let status, let index, _):
@@ -180,6 +198,42 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
             return view
         }
     }
+
+    // MARK: Renaming
+
+    @objc private func doubleClicked() {
+        if rows.indices.contains(table.clickedRow) { rename(rows[table.clickedRow].id) }
+    }
+
+    /// Lets the user change the name right in the row.
+    func rename(_ id: String) {
+        guard let index = rows.firstIndex(where: { $0.id == id }), !rows[index].isGap else { return }
+        NameEditor.current?.close(saving: true)
+        table.scrollRowToVisible(index)
+        table.layoutSubtreeIfNeeded()
+        guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: true) as? NamedCell else { return }
+        let row = rows[index]
+        renaming = true
+        // Above the table, which would take the clicks for itself.
+        let label = view.convert(cell.label.bounds, from: cell.label)
+        let end = view.convert(cell.bounds, from: cell).maxX
+        NameEditor.open(
+            cell.label.stringValue, in: view,
+            frame: NSRect(x: label.minX - 2, y: label.midY - 10, width: end - label.minX, height: 20),
+            font: cell.label.font!
+        ) { [weak self] name in
+            guard let self else { return }
+            self.renaming = false
+            if let (rows, selected) = self.waiting {
+                self.waiting = nil
+                self.show(rows, selected: selected)
+            }
+            if let name { self.onRename?(row, name) }
+        }
+    }
+
+    /// The name moved away from under its editor.
+    @objc private func scrolled() { if renaming { NameEditor.current?.close(saving: true) } }
 
     // MARK: Dragging
 
@@ -278,14 +332,21 @@ private final class SelectionRow: NSTableRowView {
     }
 }
 
-private final class ProjectCell: NSTableCellView {
-    private let label = NSTextField(labelWithString: "")
+private class NamedCell: NSTableCellView {
+    let label = NSTextField(labelWithString: "")
+}
+
+private final class ProjectCell: NamedCell {
+    private let fold = NSButton()
+    private let dot = NSView()
     private let add = NSButton()
-    private var onAdd: (() -> Void)?
+    private var status = Status.stopped
+    var onAdd: (() -> Void)?
+    var onFold: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .tertiaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New workspace")
@@ -294,14 +355,31 @@ private final class ProjectCell: NSTableCellView {
         add.toolTip = "New workspace"
         add.target = self
         add.action = #selector(tapped)
-        for v in [label, add] {
+        fold.isBordered = false
+        fold.contentTintColor = .tertiaryLabelColor
+        fold.target = self
+        fold.action = #selector(foldTapped)
+        fold.refusesFirstResponder = true
+        add.refusesFirstResponder = true
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        for v in [fold, label, dot, add] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            // In line with the dots and the names of the workspaces.
+            fold.centerXAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            fold.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            fold.widthAnchor.constraint(equalToConstant: 18),
+            fold.heightAnchor.constraint(equalToConstant: 18),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: add.leadingAnchor, constant: -4),
+            dot.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 6),
+            dot.trailingAnchor.constraint(lessThanOrEqualTo: add.leadingAnchor, constant: -4),
+            dot.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7),
             add.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             add.centerYAnchor.constraint(equalTo: label.centerYAnchor),
             add.widthAnchor.constraint(equalToConstant: 18),
@@ -310,23 +388,41 @@ private final class ProjectCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ name: String, onAdd: @escaping () -> Void) {
+    func show(_ name: String, folded: Bool, status: Status) {
         label.stringValue = name
-        self.onAdd = onAdd
+        self.status = status
+        let hint = folded ? "Show workspaces" : "Hide workspaces"
+        fold.image = NSImage(
+            systemSymbolName: folded ? "chevron.right" : "chevron.down", accessibilityDescription: hint)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+        fold.toolTip = hint
+        dot.toolTip = status.label
+        paint()
+    }
+
+    override func viewDidChangeEffectiveAppearance() { paint() }
+
+    private func paint() {
+        // Only what there is to know about: running quietly is not.
+        dot.isHidden = status.label == nil
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            dot.layer?.backgroundColor = status.color?.cgColor
+        }
     }
 
     @objc private func tapped() { onAdd?() }
+    @objc private func foldTapped() { onFold?() }
 
     /// The label would keep the table from dragging the row by its name.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit == label ? self : hit
+        return hit is NSButton || hit == nil ? hit : self
     }
 }
 
-private final class WorkspaceCell: NSTableCellView {
+private final class WorkspaceCell: NamedCell {
     private let dot = NSView()
-    private let name = NSTextField(labelWithString: "")
+    private var name: NSTextField { label }
     private let detail = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: "")
     private var status = Status.stopped

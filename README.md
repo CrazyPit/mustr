@@ -396,7 +396,7 @@ not touched. Codex and Cursor show only whether they run.
 
 The tabs are the workspace's agents, and the buttons on the right add one. Drag a
 tab to move it: the order is kept in the agent records (`agents/<name>.toml`), so
-`mustr agent ls` follows it. A tab's menu renames its agent, removes it from the workspace, and copies its id.
+`mustr agent ls` follows it. A tab's menu removes its agent from the workspace and copies its id.
 `⌘W` only stops the agent and keeps its tab.
 
 Agents are looked up on `PATH`, then where their installers put them: `~/.local/bin`,
@@ -405,6 +405,12 @@ inside the Codex app, and among the Cursor app's data.
 A project of one workspace can be shown as just that: right-click the project and
 choose Single Workspace. It becomes a single entry under the project's name; the same
 item in its menu turns the mode off.
+
+Double-click a name to change it in place: an agent's in its tab, a project's or a
+workspace's in the sidebar. Return saves, Escape gives up. Projects and workspaces keep
+their folder, and only show another name (`title` in their manifests): sessions are tied
+to the path. The command line goes by the folder and lists the shown name next to it.
+The arrow by a project's name folds its workspaces away.
 
 Drag projects and workspaces in the sidebar to arrange them. A workspace stays in its
 project. The order is kept in `project.toml` and `workspace.toml`, so `mustr project ls`

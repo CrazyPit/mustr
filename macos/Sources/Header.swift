@@ -89,6 +89,7 @@ final class TabBar: NSView {
     /// All ids, in their new order.
     var onArrange: ((_ ids: [String]) -> Void)?
     var onAdd: ((_ kind: String) -> Void)?
+    var onRename: ((_ id: String, _ name: String) -> Void)?
     var menuFor: ((_ id: String) -> [NSMenuItem])?
 
     private let scroll = NSScrollView()
@@ -187,6 +188,13 @@ final class TabBar: NSView {
     }
 
     @objc private func add(_ sender: NSButton) { onAdd?(sender.identifier!.rawValue) }
+
+    /// Lets the user change the name right in the tab.
+    func rename(_ id: String) {
+        guard let view = views.first(where: { $0.tab.id == id }) else { return }
+        view.scrollToVisible(view.bounds)
+        view.rename { [weak self] in self?.onRename?(id, $0) }
+    }
 
     // MARK: Dragging, reported by the tabs
 
@@ -330,7 +338,16 @@ private final class TabView: NSView {
         }
     }
 
+    func rename(_ done: @escaping (String) -> Void) {
+        let font = NSFont.systemFont(ofSize: 12)
+        NameEditor.open(
+            tab.name, in: self, frame: NSRect(x: 29, y: (bounds.height - 18) / 2, width: bounds.width - 36, height: 18),
+            font: font
+        ) { if let name = $0 { done(name) } }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { return bar.rename(tab.id) }
         let x = superview!.convert(event.locationInWindow, from: nil).x
         grab = (x - frame.minX, x, bar.order)
         dragging = false

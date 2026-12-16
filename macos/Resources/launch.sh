@@ -10,7 +10,7 @@ unset MUSTR_APP_BIN MUSTR_APP_PROJECT MUSTR_APP_WORKSPACE MUSTR_APP_AGENT MUSTR_
 PATH=$(dirname "$bin"):$PATH
 export PATH
 
-set -- agent -p "$project" -w "$workspace" open "$agent" --track
+set -- agent -p "$project" -w "$workspace" open --id "$agent" --track
 [ -n "$prompt" ] && set -- "$@" "--prompt=$prompt"
 "$bin" "$@" && exit
 # The terminal closes when this script ends, and macOS's login(1) in between drops

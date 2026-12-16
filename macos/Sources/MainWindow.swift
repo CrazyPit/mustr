@@ -31,6 +31,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
     private var awake: NSObjectProtocol?
     private var selected: String?
+    /// Projects whose workspaces are hidden in the sidebar, by slug.
+    private var folded = Set(UserDefaults.standard.stringArray(forKey: "folded") ?? []) {
+        didSet { UserDefaults.standard.set(folded.sorted(), forKey: "folded") }
+    }
     /// The agent shown in each workspace, by workspace id. Defaults to the first.
     private var shownAgent: [String: String] = [:]
     /// Agents that finished while nobody was looking.
@@ -104,10 +108,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         header.tabs.onSelect = { [weak self] in self?.showAgent($0) }
         header.tabs.onAdd = { [weak self] in self?.quickAgent($0) }
         header.tabs.onArrange = { [weak self] in self?.arrangeAgents($0) }
+        header.tabs.onRename = { [weak self] in self?.rename(agent: $0, to: $1) }
         header.tabs.menuFor = { [weak self] in self?.tabMenu(for: $0) ?? [] }
 
         sidebar.onSelect = { [weak self] in self?.select($0) }
         sidebar.onNewWorkspace = { [weak self] in self?.askNewWorkspace(project: $0) }
+        sidebar.onFold = { [weak self] in self?.fold($0) }
+        sidebar.onRename = { [weak self] in self?.rename($0, to: $1) }
+        NameEditor.onClose = { [weak self] in
+            guard let self, let window = self.window, window.attachedSheet == nil else { return }
+            window.makeFirstResponder(self.stage.subviews.first)
+        }
         sidebar.onArrange = { [weak self] in self?.arrange($0) }
         sidebar.menuFor = { [weak self] in self?.contextMenu(for: $0) ?? [] }
         notifier.onOpen = { [weak self] id in
@@ -185,6 +196,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         store.snapshot.projects.flatMap { p in p.workspaces.map { (p, $0) } }
     }
 
+    /// Those the sidebar has a row for.
+    private var visible: [(project: Project, workspace: Workspace)] {
+        ordered.filter { !isFolded($0.project) }
+    }
+
+    /// A project without a header has nothing to unfold it with.
+    private func isFolded(_ project: Project) -> Bool { project.only == nil && folded.contains(project.slug) }
+
+    private func fold(_ project: String) {
+        if folded.remove(project) == nil { folded.insert(project) }
+        render()
+    }
+
     private func isOnScreen(_ agent: Agent, in ws: Workspace) -> Bool {
         NSApp.isActive && window?.isKeyWindow == true && selected == ws.id && self.agent(in: ws)?.id == agent.id
     }
@@ -241,8 +265,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         var rows: [SidebarRow] = []
         var index = 0
         for p in store.snapshot.projects {
-            if p.only == nil { rows.append(.project(p.slug)) }
-            for ws in p.workspaces {
+            let hidden = isFolded(p)
+            if p.only == nil {
+                let status = hidden ? p.workspaces.map(status(of:)).min() ?? .stopped : .stopped
+                rows.append(.project(slug: p.slug, name: p.name, folded: hidden, status: status))
+            }
+            for ws in p.workspaces where !hidden {
                 index += 1
                 let kinds = agentKinds.compactMap { kind -> String? in
                     let count = ws.agents.filter { $0.kind == kind }.count
@@ -270,7 +298,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return
         }
         let shown = agent(in: ws)
-        window?.title = project.only == nil ? ws.slug : project.slug
+        window?.title = project.path(to: ws).last!
         header.show(path: project.path(to: ws) + (shown.map { [$0.slug] } ?? []), kind: shown?.kind)
         header.tabs.isHidden = false
         header.tabs.show(
@@ -323,12 +351,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             view.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
         ])
-        window?.makeFirstResponder(view)
+        // A name being typed keeps the keyboard until it is done.
+        if NameEditor.current == nil { window?.makeFirstResponder(view) }
     }
 
     private func select(_ id: String) {
-        guard store.snapshot.find(id) != nil else { return }
+        guard let (project, _) = store.snapshot.find(id) else { return }
         selected = id
+        if isFolded(project) { folded.remove(project.slug) }
         UserDefaults.standard.set(id, forKey: "selected")
         header.show(branch: "")
         render()
@@ -392,7 +422,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             "MUSTR_APP_BIN": Mustr.shared.binary,
             "MUSTR_APP_PROJECT": project.slug,
             "MUSTR_APP_WORKSPACE": ws.slug,
-            "MUSTR_APP_AGENT": agent.slug,
+            "MUSTR_APP_AGENT": agent.id,
             "MUSTR_APP_PROMPT": prompt,
         ]
         if let root = ProcessInfo.processInfo.environment["MUSTR_ROOT"] { env["MUSTR_ROOT"] = root }
@@ -474,7 +504,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func addAgent(
-        _ name: String, kind: String, to ws: Workspace, _ project: Project, done: @escaping (Error?) -> Void
+        _ name: String, kind: String, to ws: Workspace, _ project: Project, naming: Bool = false,
+        done: @escaping (Error?) -> Void
     ) {
         var args = ws.target(in: project.slug)
         args["name"] = name
@@ -492,6 +523,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     self.shownAgent[ws.id] = agent.id
                     self.open(agent, in: ws, p)
                     self.render()
+                    if naming, self.selected == ws.id { self.header.tabs.rename(agent.id) }
                 }
             }
         }
@@ -524,7 +556,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let (project, ws) = current else { return }
         let kind = NSPopUpButton()
         kind.addItems(withTitles: agentKinds)
-        prompt("New agent in \(ws.slug)", fields: [("Name", "review", "")], extra: kind, button: "Create") {
+        prompt("New agent in \(project.path(to: ws).last!)", fields: [("Name", "review", "")], extra: kind, button: "Create") {
             [weak self] values, done in
             self?.addAgent(values[0], kind: kind.titleOfSelectedItem ?? "claude", to: ws, project, done: done)
         }
@@ -536,10 +568,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         showAgent(ws.agents[(i + 1) % ws.agents.count].id)
     }
 
-    /// The buttons next to the tabs: no questions, mustr picks a free name.
+    /// The buttons next to the tabs: mustr picks a free name, and the user may type
+    /// another one while the agent starts.
     private func quickAgent(_ kind: String) {
         guard let (project, ws) = current else { return }
-        addAgent("", kind: kind, to: ws, project) { [weak self] in
+        addAgent("", kind: kind, to: ws, project, naming: true) { [weak self] in
             if let error = $0 { self?.show(error) }
         }
     }
@@ -564,19 +597,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func renameAgent(_ sender: Any?) {
-        if let (project, ws) = current, let agent = agent(in: ws) { askToRename(agent, in: ws, project) }
+        if let agent = currentAgent { header.tabs.rename(agent.id) }
     }
 
-    private func askToRename(_ agent: Agent, in ws: Workspace, _ project: Project) {
-        prompt("Rename agent", fields: [("Name", "", agent.slug)], button: "Rename") { [weak self] values, done in
-            var args = ws.target(in: project.slug)
-            args["agent"] = agent.slug
-            args["name"] = values[0]
-            Mustr.shared.call("rename_agent", args) { error in
-                done(error)
-                self?.store.refresh()
-            }
-        }
+    private func rename(agent id: String, to name: String) {
+        guard let (project, ws) = current, let agent = ws.agents.first(where: { $0.id == id }) else { return }
+        var args = ws.target(in: project.slug)
+        args["agent"] = agent.slug
+        args["name"] = name
+        change("rename_agent", args)
     }
 
     private func tabMenu(for id: String) -> [NSMenuItem] {
@@ -588,7 +617,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let session = ActionItem("Copy \(agent.kind.capitalized) Session ID") { copy(agent.sessionId ?? "") }
         session.isEnabled = agent.sessionId != nil
         return [
-            ActionItem("Rename Agent…") { [weak self] in self?.askToRename(agent, in: ws, project) },
+            ActionItem("Rename") { [weak self] in self?.header.tabs.rename(id) },
             ActionItem("Remove Agent") { [weak self] in self?.askToRemove(agent, in: ws, project) },
             .separator(),
             ActionItem("Copy Agent ID") { copy(agent.id) },
@@ -661,7 +690,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func step(_ offset: Int) {
-        let all = ordered.map(\.workspace.id)
+        let all = visible.map(\.workspace.id)
         guard !all.isEmpty else { return }
         let i = all.firstIndex { $0 == selected } ?? 0
         select(all[(i + offset + all.count) % all.count])
@@ -671,7 +700,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func previousWorkspace(_ sender: Any?) { step(-1) }
 
     @objc func goToWorkspace(_ sender: NSMenuItem) {
-        let all = ordered
+        let all = visible
         if all.indices.contains(sender.tag - 1) { select(all[sender.tag - 1].workspace.id) }
     }
 
@@ -687,20 +716,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// Lets the user change the workspace's name in the sidebar, or the project's if
+    /// the workspace is shown as that.
     @objc func renameWorkspace(_ sender: Any?) {
         guard let (project, ws) = current else { return }
-        // Shown as its project, the workspace has a name that nobody sees.
-        let single = project.only != nil
-        let description = ("Description", "", ws.description ?? "")
+        split.splitViewItems[0].isCollapsed = false
+        if folded.contains(project.slug) { fold(project.slug) }
+        window?.layoutIfNeeded()
+        sidebar.rename(ws.id)
+    }
+
+    private func rename(_ row: SidebarRow, to name: String) {
+        if case .project(let slug, _, _, _) = row {
+            return change("rename_project", ["project": slug, "name": name])
+        }
+        guard let (project, ws) = store.snapshot.find(row.id) else { return }
+        if project.only != nil { return change("rename_project", ["project": project.slug, "name": name]) }
+        var args = ws.target(in: project.slug)
+        args["name"] = name
+        change("rename_workspace", args)
+    }
+
+    @objc func describeWorkspace(_ sender: Any?) {
+        guard let (project, ws) = current else { return }
         prompt(
-            single ? "Describe \(project.slug)" : "Rename workspace",
-            fields: single ? [description] : [("Name", "", ws.slug), description],
-            button: single ? "Save" : "Rename"
+            "Describe \(project.path(to: ws).last!)", fields: [("Description", "", ws.description ?? "")],
+            button: "Save"
         ) { [weak self] values, done in
             var args = ws.target(in: project.slug)
-            args["name"] = single ? ws.slug : values[0]
-            args["description"] = values.last!
-            Mustr.shared.call("rename_workspace", args) { error in
+            args["description"] = values[0]
+            Mustr.shared.call("describe_workspace", args) { error in
                 done(error)
                 self?.store.refresh()
             }
@@ -720,7 +765,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func trashWorkspace(_ sender: Any?) {
         guard let (project, ws) = current else { return }
-        ask("Move \(ws.slug) to mustr's trash?", "Worktrees and branches are kept until the trash is emptied.", button: "Move to Trash") {
+        ask("Move \(ws.name) to mustr's trash?", "Worktrees and branches are kept until the trash is emptied.", button: "Move to Trash") {
             [weak self] in
             guard let self else { return }
             let id = self.selected
@@ -741,7 +786,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return saveOrder("reorder_workspaces", ["project": project.slug, "workspaces": slugs])
         }
         let slugs = rows.compactMap { row -> String? in
-            if case .project(let slug) = row { return slug }
+            if case .project(let slug, _, _, _) = row { return slug }
             return store.snapshot.find(row.id)?.0.slug
         }
         saveOrder("reorder_projects", ["projects": slugs])
@@ -791,12 +836,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func contextMenu(for row: SidebarRow) -> [NSMenuItem] {
         func item(_ title: String, _ run: @escaping () -> Void) -> NSMenuItem { ActionItem(title, run) }
         switch row {
-        case .project(let slug):
+        case .project(let slug, _, _, _):
             guard let project = store.snapshot.projects.first(where: { $0.slug == slug }) else { return [] }
             return [
                 item("New Workspace…") { [weak self] in self?.askNewWorkspace(project: slug) },
                 item("Add Source Folder…") { [weak self] in self?.addSource(to: slug) },
                 .separator(),
+                item("Rename") { [weak self] in self?.sidebar.rename(row.id) },
                 singleItem(project),
             ]
         case .gap: return []
@@ -815,7 +861,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     on("New Agent…", MainWindowController.newAgent),
                     item("Add Source Folder…") { [weak self] in self?.addSource(to: project.slug) },
                     .separator(),
-                    on("Edit Description…", MainWindowController.renameWorkspace),
+                    item("Rename") { [weak self] in self?.sidebar.rename(id) },
+                    on("Edit Description…", MainWindowController.describeWorkspace),
                     on("Show in Finder", MainWindowController.revealWorkspace),
                     on("Copy Path", MainWindowController.copyPath),
                     .separator(),
@@ -825,7 +872,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return [
                 on("New Agent…", MainWindowController.newAgent),
                 .separator(),
-                on("Rename…", MainWindowController.renameWorkspace),
+                item("Rename") { [weak self] in self?.sidebar.rename(id) },
+                on("Edit Description…", MainWindowController.describeWorkspace),
                 on("Show in Finder", MainWindowController.revealWorkspace),
                 on("Copy Path", MainWindowController.copyPath),
                 .separator(),
@@ -841,8 +889,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(closeAgent): return currentAgent.map { $0.pid != nil || sessions[$0.id] != nil } ?? false
         case #selector(removeAgent), #selector(renameAgent): return currentAgent != nil
         case #selector(nextAgent): return (current?.workspace.agents.count ?? 0) > 1
-        case #selector(goToWorkspace): return item.tag <= ordered.count
-        case #selector(renameWorkspace), #selector(revealWorkspace), #selector(copyPath),
+        case #selector(goToWorkspace): return item.tag <= visible.count
+        case #selector(renameWorkspace), #selector(describeWorkspace), #selector(revealWorkspace), #selector(copyPath),
             #selector(newAgent):
             return current != nil
         // Shown as the project, it would look as if the project itself went.

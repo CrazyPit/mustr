@@ -34,8 +34,9 @@ final class NewWorkspaceSheet: NSObject, NSTextFieldDelegate {
         self.submit = submit
         super.init()
         build()
-        project.addItems(withTitles: projects.map(\.slug))
-        if let selected { project.selectItem(withTitle: selected) }
+        // Not by title: two projects may show the same name.
+        projects.forEach { project.menu!.addItem(NSMenuItem(title: $0.name, action: nil, keyEquivalent: "")) }
+        project.selectItem(at: projects.firstIndex { $0.slug == selected } ?? 0)
         agent.addItems(withTitles: agentKinds)
         projectChanged()
         validate()

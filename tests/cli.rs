@@ -1330,6 +1330,31 @@ fn fake_claude(cli: &Cli, body: &str) -> (std::ffi::OsString, PathBuf) {
 
 #[test]
 #[cfg(unix)]
+fn agent_opened_by_id_is_found_after_a_rename() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let ws = cli.root.join("projects/proj/main/tb-1");
+    let agents = ws.join("agents");
+    write_agent(&ws, "claude", "sid");
+    cli.cmd()
+        .args(["a", "mv", "tb-1/claude", "review"])
+        .assert()
+        .success();
+    let (path, _) = fake_claude(&cli, "true");
+    let open = |id: &str| {
+        cli.cmd()
+            .env("PATH", &path)
+            .args(["a", "open", "-w", "tb-1", "--id", id])
+            .assert()
+    };
+    open("aid").success();
+    assert!(!agents.join("claude.toml").exists(), "no second agent");
+    assert!(agents.join("review.toml").exists());
+    open("ghost").failure().stderr(contains("no agent with id"));
+}
+
+#[test]
+#[cfg(unix)]
 fn agent_open_track_installs_hooks_and_cleans_up() {
     let cli = with_project();
     cli.cmd().args(["w", "add", "tb-1"]).assert().success();

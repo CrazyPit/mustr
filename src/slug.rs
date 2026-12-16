@@ -28,9 +28,23 @@ pub fn slugify(name: &str) -> String {
     slug
 }
 
+/// What to show instead of `slug`, given what the user typed: nothing if that is
+/// blank or the slug itself.
+pub(crate) fn title(input: &str, slug: &str) -> Option<String> {
+    let title = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty() && title != slug).then_some(title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_is_kept_only_if_it_says_more_than_the_slug() {
+        assert_eq!(title("  Fix \n login ", "x").as_deref(), Some("Fix login"));
+        assert_eq!(title("fix-login", "fix-login"), None);
+        assert_eq!(title("  ", "x"), None);
+    }
 
     #[test]
     fn lowercases_and_hyphenates_spaces() {

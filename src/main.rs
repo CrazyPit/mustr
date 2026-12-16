@@ -104,6 +104,9 @@ enum AgentCommand {
     Open {
         /// Agent address `[ws/]slug` — pass to run more than one (default: main)
         address: Option<String>,
+        /// An existing agent by its mustr id, which a rename does not change
+        #[arg(long, hide = true, conflicts_with_all = ["address", "gui"])]
+        id: Option<String>,
         /// Agent kind for a new agent (default: the project's, else claude)
         #[arg(
             short = 't',
@@ -502,11 +505,18 @@ fn run_agent(
 
         AgentCommand::Open {
             address,
+            id,
             kind,
             prompt,
             track,
             gui,
         } => {
+            if let Some(id) = id {
+                let ws = resolve_workspace(ctx, &project, workspace)?;
+                let agent = agent::find(store, &project, &ws, &id)?
+                    .ok_or_else(|| format!("no agent with id {id}"))?;
+                return open_agent(store, &project, &ws, &agent, prompt.as_deref(), track);
+            }
             // Default address is the `main` agent in the cwd/-w workspace.
             let address = address.unwrap_or_else(|| "main".to_string());
             let (ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
@@ -684,6 +694,9 @@ fn open_agent(
         )
         .into());
     }
+    // It can be renamed at any moment, also while it starts.
+    let find = || agent::find(store, project, ws, &agent.id).ok().flatten();
+    let slug_now = || find().map_or_else(|| slug.clone(), |a| a.slug);
     let exe = find_program(agent.kind)?;
     let cwd = store.workspace_path(project, ws);
     let codex_session = |since: &str| {
@@ -722,7 +735,7 @@ fn open_agent(
     if let Some(id) = &session_id
         && agent.session_id.as_deref() != Some(id.as_str())
     {
-        agent::set_session_id(store, project, ws, slug, id)?;
+        agent::set_session_id(store, project, ws, &slug_now(), id)?;
     }
 
     let (program, mut args) = agent::command(agent.kind, resume, session_id.as_deref(), prompt);
@@ -753,10 +766,10 @@ fn open_agent(
         )
         .spawn()
         .map_err(|e| format!("failed to start {program}: {e}"))?;
-    agent::write_lock(store, project, ws, slug, child.id())?;
+    agent::write_lock(store, project, ws, &slug_now(), child.id())?;
     let status = child.wait();
     // It may have been renamed, or removed, while it ran.
-    let now = agent::find(store, project, ws, &agent.id).ok().flatten();
+    let now = find();
     let slug = now.as_ref().map_or(slug, |a| &a.slug);
     agent::clear_lock(store, project, ws, slug);
     activity::clear(store, project, ws, &agent.id);
@@ -1561,6 +1574,9 @@ fn print_list(store: &Store, ctx: &Context) -> Result<(), Box<dyn Error>> {
         let marker = if is_current { "★" } else { " " };
         let slug = format!("{:<width$}", project.slug, width = slug_width);
         let mut age = age_label(&project.created_at, now);
+        if let Some(title) = &project.title {
+            age.push_str(&format!(" · shown as \"{title}\""));
+        }
         if project.single_workspace {
             age.push_str(" · single workspace");
         }
@@ -1619,6 +1635,9 @@ fn print_workspaces(scope: &str, workspaces: &[Workspace], current: Option<&str>
         let name = format!("{:<name_width$}", w.slug);
         let desc = format!("{:<desc_width$}", w.description.as_deref().unwrap_or(""));
         let mut age = age_label(&w.created_at, now);
+        if let Some(title) = &w.title {
+            age.push_str(&format!(" · shown as \"{title}\""));
+        }
         if w.trashed {
             age.push_str(" · in trash");
         }

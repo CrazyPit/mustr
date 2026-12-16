@@ -99,7 +99,8 @@
             case "rows":
                 print("rows:", main.debugRows.map { row -> String in
                     switch row {
-                    case .project(let slug): return "[\(slug)]"
+                    case .project(_, let name, let folded, let status):
+                        return "[\(name)]" + (folded ? " folded \(status)" : "")
                     case .workspace(_, let name, _, _, let index, _): return "\(index) \(name)"
                     case .gap: return "—"
                     }
@@ -145,6 +146,30 @@
                     stride(from: rect.minY, to: rect.maxY, by: 4).map { NSPoint(x: x, y: $0) }
                 }.filter { !table.canDragRows(with: [row], at: $0) }
                 print("grab \(arg): \(stuck.isEmpty ? "everywhere" : "not at \(stuck)")")
+            case "double":  // double <row>: double-clicks its name
+                let table = main.debugSidebar.debugTable
+                let rect = table.rect(ofRow: index(arg, main)!)
+                await doubleClick(table, at: NSPoint(x: 50, y: rect.maxY - 14))
+                printEditor()
+            case "doubletab":
+                if let tab = main.debugHeader.tabs.debugTab(arg) {
+                    await doubleClick(tab, at: NSPoint(x: tab.bounds.midX, y: tab.bounds.midY))
+                }
+                printEditor()
+            case "fold":  // fold <project>: clicks its arrow
+                let table = main.debugSidebar.debugTable
+                let cell = table.view(atColumn: 0, row: index(arg, main)!, makeIfNecessary: true)!
+                cell.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip?.contains("workspaces") == true }?
+                    .performClick(nil)
+            case "editor": printEditor()
+            case "name":  // name <text>: types it over the old name
+                (main.window?.firstResponder as? NSTextView)?.insertText(
+                    arg, replacementRange: NSRange(location: NSNotFound, length: 0))
+            case "key":  // key return|escape, for whoever has the keyboard
+                let code = arg == "return" ? kVK_Return : kVK_Escape
+                key(arg == "return" ? "\r" : "\u{1b}", code: UInt16(code), [], main)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                print("after \(arg): editing=\(NameEditor.current != nil), terminal has keyboard=\(main.window?.firstResponder is TerminalView)")
             case "valid":  // valid <action>: whether the main menu offers it
                 let item = NSMenuItem(title: "", action: NSSelectorFromString(arg + ":"), keyEquivalent: "")
                 print("\(arg):", main.validateMenuItem(item))
@@ -189,10 +214,35 @@
         }
 
         @MainActor
+        private static func printEditor() {
+            let editor = NameEditor.current
+            print("editor: \(editor?.stringValue ?? "none"), has keyboard=\(editor?.currentEditor() != nil)")
+        }
+
+        @MainActor
+        private static func doubleClick(_ view: NSView, at point: NSPoint) async {
+            let window = view.window!
+            let at = view.convert(point, to: nil)
+            for count in 1...2 {
+                let events = [NSEvent.EventType.leftMouseDown, .leftMouseUp].map {
+                    NSEvent.mouseEvent(
+                        with: $0, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count,
+                        pressure: $0 == .leftMouseUp ? 0 : 1)!
+                }
+                // The table waits for the release in a loop of its own.
+                NSApp.postEvent(events[1], atStart: false)
+                view.mouseDown(with: events[0])
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+
+        @MainActor
         private static func index(_ name: String, _ main: MainWindowController) -> Int? {
             main.debugRows.firstIndex {
                 switch $0 {
-                case .project(let slug): return "[\(slug)]" == name
+                case .project(_, let shown, _, _): return "[\(shown)]" == name
                 case .workspace(_, let shown, _, _, _, _): return shown == name
                 case .gap: return false
                 }

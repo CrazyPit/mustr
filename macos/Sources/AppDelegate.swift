@@ -118,7 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("Previous Workspace", #selector(Main.previousWorkspace(_:)), up, [.command, .option], to: main),
             item("Next Needing Attention", #selector(Main.nextAttention(_:)), "j", to: main),
             .separator(),
-            item("Rename…", #selector(Main.renameWorkspace(_:)), "r", [.command, .shift], to: main),
+            item("Rename", #selector(Main.renameWorkspace(_:)), "r", [.command, .shift], to: main),
+            item("Edit Description…", #selector(Main.describeWorkspace(_:)), to: main),
             item("Show in Finder", #selector(Main.revealWorkspace(_:)), "f", [.command, .shift], to: main),
             item("Copy Path", #selector(Main.copyPath(_:)), "c", [.command, .option], to: main),
             item("Move to Trash…", #selector(Main.trashWorkspace(_:)), to: main),
@@ -132,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .separator(),
             item("New Agent…", #selector(Main.newAgent(_:)), "t", to: main),
             item("Next Agent", #selector(Main.nextAgent(_:)), "]", [.command, .shift], to: main),
-            item("Rename Agent…", #selector(Main.renameAgent(_:)), to: main),
+            item("Rename Agent", #selector(Main.renameAgent(_:)), to: main),
             item("Remove Agent", #selector(Main.removeAgent(_:)), to: main),
         ])
         let window = NSMenuItem()

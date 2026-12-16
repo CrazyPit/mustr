@@ -40,6 +40,11 @@ enum Request {
     AddProject {
         name: String,
     },
+    /// Sets the name to show. The folder stays, so agents may run.
+    RenameProject {
+        project: String,
+        name: String,
+    },
     /// Limits a project to the one workspace it has, or lifts the limit.
     SetSingleWorkspace {
         project: String,
@@ -76,10 +81,15 @@ enum Request {
         /// Kind of the `main` agent.
         agent: String,
     },
+    /// Sets the name to show. The folder stays, so agents may run.
     RenameWorkspace {
         #[serde(flatten)]
         target: Target,
         name: String,
+    },
+    DescribeWorkspace {
+        #[serde(flatten)]
+        target: Target,
         description: String,
     },
     TrashWorkspace(Target),
@@ -120,6 +130,8 @@ enum Request {
 #[derive(Serialize)]
 struct ProjectView {
     slug: String,
+    /// What to call it on screen.
+    name: String,
     default_agent: String,
     single_workspace: bool,
     workspaces: Vec<WorkspaceView>,
@@ -130,6 +142,8 @@ struct WorkspaceView {
     /// Survives renames, so the app keys its state on it.
     id: String,
     slug: String,
+    /// What to call it on screen.
+    name: String,
     description: Option<String>,
     path: String,
     agents: Vec<AgentView>,
@@ -168,6 +182,10 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
         Request::AddProject { name } => {
             let p = project::add(store, &name).map_err(text)?;
             Ok(json!({ "slug": p.slug }))
+        }
+        Request::RenameProject { project, name } => {
+            project::set_title(store, &project, &name).map_err(text)?;
+            Ok(Value::Null)
         }
         Request::SetSingleWorkspace { project, on } => {
             project::set_single_workspace(store, &project, on).map_err(text)?;
@@ -208,23 +226,17 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
             &links,
             &agent,
         ),
-        Request::RenameWorkspace {
+        Request::RenameWorkspace { target: t, name } => {
+            workspace::set_title(store, &t.project, &t.workspace, &name).map_err(text)?;
+            Ok(Value::Null)
+        }
+        Request::DescribeWorkspace {
             target: t,
-            name,
             description,
         } => {
-            if slugify(&name) != t.workspace {
-                ensure_stopped(store, &t)?;
-            }
-            let ws = workspace::rename(
-                store,
-                &t.project,
-                &t.workspace,
-                Some(&name),
-                Some(&description),
-            )
-            .map_err(text)?;
-            Ok(json!({ "slug": ws.slug }))
+            workspace::rename(store, &t.project, &t.workspace, None, Some(&description))
+                .map_err(text)?;
+            Ok(Value::Null)
         }
         Request::TrashWorkspace(t) => {
             ensure_stopped(store, &t)?;
@@ -293,8 +305,9 @@ fn snapshot(store: &Store) -> Outcome<Value> {
                 .collect();
             let path = store.workspace_path(&p.slug, &ws.slug);
             workspaces.push(WorkspaceView {
-                id: ws.id,
+                name: ws.name().to_string(),
                 path: path.to_string_lossy().into_owned(),
+                id: ws.id,
                 slug: ws.slug,
                 description: ws.description,
                 agents,
@@ -306,6 +319,7 @@ fn snapshot(store: &Store) -> Outcome<Value> {
             .or_else(|| global.clone())
             .unwrap_or_else(|| "claude".to_string());
         projects.push(ProjectView {
+            name: p.name().to_string(),
             slug: p.slug,
             default_agent,
             single_workspace: p.single_workspace,
@@ -387,7 +401,7 @@ fn add_workspace(
     Ok(json!({ "id": ws.id, "slug": slug }))
 }
 
-/// Renaming or trashing a workspace changes its path, which would pull the working directory
+/// Trashing a workspace changes its path, which would pull the working directory
 /// out from under a live agent.
 fn ensure_stopped(store: &Store, t: &Target) -> Outcome<()> {
     let running = agent::running_in(store, &t.project, &t.workspace, process_alive);
@@ -629,16 +643,20 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             v
         };
-        for request in [
-            with(json!({"op": "trash_workspace"})),
-            with(json!({"op": "rename_workspace", "name": "y", "description": ""})),
-        ] {
-            assert!(root.err(request).contains("is running"));
-        }
-        // The description alone moves nothing.
+        let trashed = root.err(with(json!({"op": "trash_workspace"})));
+        assert!(trashed.contains("is running"));
+        // These move nothing.
+        root.ok(with(json!({"op": "rename_workspace", "name": "Fix Y"})));
         root.ok(with(
-            json!({"op": "rename_workspace", "name": "x", "description": "d"}),
+            json!({"op": "describe_workspace", "description": "d"}),
         ));
+        root.ok(json!({"op": "rename_project", "project": "p", "name": "My P"}));
+        let snap = root.ok(json!({"op": "snapshot"}));
+        let p = &snap["projects"][0];
+        assert_eq!((&p["slug"], &p["name"]), (&json!("p"), &json!("My P")));
+        let ws = &p["workspaces"][0];
+        assert_eq!((&ws["slug"], &ws["name"]), (&json!("x"), &json!("Fix Y")));
+        assert_eq!(ws["description"], "d");
 
         agent::clear_lock(&store, "p", "x", "main");
         let snap = root.ok(json!({"op": "snapshot"}));

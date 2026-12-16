@@ -28,6 +28,9 @@ mustr a ls -p webapp         # agents, and which of them run
 mustr path tb-123 -p webapp  # a workspace's folder
 ```
 
+The app may show a project or a workspace under another name: the lists say `shown as
+"…"`. Commands take the name on the left.
+
 A project marked `single workspace` in `mustr project ls` keeps all its work in the
 workspace it has, and takes no other. Open another agent there instead. Do not lift
 the limit (`mustr project single <project> --off`) unless the user asks.

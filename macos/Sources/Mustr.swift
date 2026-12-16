@@ -21,7 +21,10 @@ struct Agent: Codable, Equatable {
 struct Workspace: Codable, Equatable {
     /// Survives renames.
     let id: String
+    /// Names the folder, and never changes from here.
     let slug: String
+    /// What to call it on screen.
+    let name: String
     let description: String?
     let path: String
     let agents: [Agent]
@@ -29,6 +32,8 @@ struct Workspace: Codable, Equatable {
 
 struct Project: Codable, Equatable {
     let slug: String
+    /// What to call it on screen.
+    let name: String
     let defaultAgent: String
     /// Takes no second workspace.
     let singleWorkspace: Bool
@@ -40,7 +45,7 @@ struct Project: Codable, Equatable {
 
     /// What to call a workspace of this project, from the project down.
     func path(to ws: Workspace) -> [String] {
-        only != nil ? [slug] : [slug, ws.slug]
+        only != nil ? [name] : [name, ws.name]
     }
 }
 

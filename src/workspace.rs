@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::mount;
 use crate::order::{Arranged, arrange};
 use crate::project;
-use crate::slug::slugify;
+use crate::slug::{slugify, title};
 use crate::store::{Store, atomic_write, now_rfc3339};
 
 const MANIFEST: &str = "workspace.toml";
@@ -31,9 +31,20 @@ pub struct Workspace {
     /// Optional free-text description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The name to show instead of the slug. Renaming this way moves no folder, so
+    /// it works while agents run and their sessions stay resumable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Place among the project's workspaces once the user arranged them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+}
+
+impl Workspace {
+    /// What to call it on screen.
+    pub fn name(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.slug)
+    }
 }
 
 impl Arranged for Workspace {
@@ -114,6 +125,7 @@ pub fn add(
         trashed: false,
         created_at: now_rfc3339(),
         description,
+        title: None,
         order: None,
     };
     std::fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))?;
@@ -192,7 +204,7 @@ fn destroy(path: &Path) -> Result<()> {
 }
 
 /// Renames a workspace's slug and/or sets its description. A slug rename moves
-/// the folder and preserves `id`/`created_at`.
+/// the folder, drops the title, and preserves `id`/`created_at`.
 pub fn rename(
     store: &Store,
     project: &str,
@@ -219,6 +231,7 @@ pub fn rename(
                 name: new.to_string(),
             });
         }
+        ws.title = None;
         if new_slug != slug {
             let dest = store.workspace_path(project, &new_slug);
             if dest.exists() {
@@ -238,6 +251,18 @@ pub fn rename(
     if moved {
         // The folder moved; re-point its worktrees' git links.
         mount::repair_worktrees(&path)?;
+    }
+    Ok(ws)
+}
+
+/// Sets the name to show for a workspace; a blank one goes back to the slug.
+pub fn set_title(store: &Store, project: &str, slug: &str, input: &str) -> Result<Workspace> {
+    let path = path(store, project, slug)?;
+    let mut ws = read_manifest(&path, slug, false)?;
+    let title = title(input, slug);
+    if ws.title != title {
+        ws.title = title;
+        write_manifest(&path, &ws)?;
     }
     Ok(ws)
 }
@@ -287,7 +312,7 @@ fn existing(store: &Store, project: &str, path: PathBuf, slug: &str) -> Result<P
     }
 }
 
-/// Case-insensitive search, matching slug or description. Excludes the trash
+/// Case-insensitive search, matching slug, title or description. Excludes the trash
 /// unless `include_trash`.
 pub fn grep(
     store: &Store,
@@ -302,6 +327,7 @@ pub fn grep(
     }
     found.retain(|ws| {
         ws.slug.to_lowercase().contains(&query)
+            || ws.name().to_lowercase().contains(&query)
             || ws
                 .description
                 .as_deref()
@@ -516,6 +542,23 @@ mod tests {
             })
         ));
         assert_eq!(slugs(&store), ["c", "a", "b", "0-new"]);
+    }
+
+    #[test]
+    fn a_title_changes_the_name_but_not_the_folder() {
+        let (_tmp, store) = project_store();
+        add_ws(&store, "x");
+        set_title(&store, "proj", "x", "Fix Login").unwrap();
+        let ws = &list(&store, "proj").unwrap()[0];
+        assert_eq!((ws.name(), ws.slug.as_str()), ("Fix Login", "x"));
+        assert_eq!(grep(&store, "proj", "fix lo", false).unwrap().len(), 1);
+
+        rename(&store, "proj", "x", None, Some("d")).unwrap();
+        assert_eq!(list(&store, "proj").unwrap()[0].name(), "Fix Login");
+        // A new folder name is what the user wants to see from then on.
+        let ws = rename(&store, "proj", "x", Some("y"), None).unwrap();
+        assert_eq!(ws.name(), "y");
+        assert!(missing(set_title(&store, "proj", "x", "z")));
     }
 
     #[test]
