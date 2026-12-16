@@ -19,14 +19,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        let count = main.runningSessions
-        guard count > 0 else { return .terminateNow }
+        let (count, busy) = (main.runningSessions, main.busySessions)
+        guard count > 0, !isLoggingOut else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = count == 1 ? "Quit and stop 1 agent?" : "Quit and stop \(count) agents?"
-        alert.informativeText = "Their sessions are kept and resume when you open them again."
-        alert.addButton(withTitle: "Quit")
+        alert.messageText = count == 1 ? "Quitting stops 1 agent" : "Quitting stops \(count) agents"
+        alert.informativeText =
+            (busy > 0 ? "In the middle of a turn: \(busy). " : "")
+            + "Hide mustr instead and they keep running; its Dock icon brings the window back."
+        // Return must never stop an agent, so quitting is not the default.
+        alert.addButton(withTitle: "Hide")
+        alert.addButton(withTitle: "Quit and Stop").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: app.hide(nil)
+        case .alertSecondButtonReturn: return .terminateNow
+        default: break
+        }
+        return .terminateCancel
+    }
+
+    /// The system gives a reason only when the session ends: log out, restart, shut
+    /// down. The user has confirmed that already, and a dialog would hold it up.
+    private var isLoggingOut: Bool {
+        NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
     func applicationWillTerminate(_ notification: Notification) { main.stopAll() }

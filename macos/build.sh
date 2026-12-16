@@ -19,6 +19,10 @@ TARGET="$(cargo metadata --manifest-path ../Cargo.toml --format-version 1 --no-d
 NAME=mustr.app
 [[ "$MODE" == debug ]] && NAME=mustr-debug.app
 APP="build/$NAME"
+if pgrep -f "^$PWD/$APP/Contents/MacOS/" >/dev/null; then
+  echo "$APP is running. Quit it first: its agents use the files inside." >&2
+  exit 1
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 

@@ -383,8 +383,10 @@ finished while you were elsewhere. Claude reports this through hooks that
 `mustr agent open --track` passes for that session only; your settings files are
 not touched. Codex and Cursor show only whether they run.
 
-Terminals are rendered by libghostty and read your Ghostty config. Quitting the
-app stops its agents; their sessions resume the next time you open them.
+Terminals are rendered by libghostty and read your Ghostty config. Agents
+live inside the app: closing or hiding the window leaves them running, quitting
+stops them, so `⌘Q` offers to hide first. Stopped sessions resume the next time
+you open them.
 
 - `ffi/` — the library behind one C function that takes and returns JSON.
 - `macos/Sources/` — AppKit, no SwiftUI. Only `GhosttyRuntime.swift` and

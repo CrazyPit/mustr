@@ -13,7 +13,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var sheet: NewWorkspaceSheet?
 
     /// Agents running in this app, by agent id, which survives renames.
-    private var sessions: [String: TerminalView] = [:]
+    private var sessions: [String: TerminalView] = [:] {
+        didSet {
+            // Otherwise macOS slows the app down while it is hidden, and the agents'
+            // output and notifications with it.
+            if sessions.isEmpty, let token = awake {
+                ProcessInfo.processInfo.endActivity(token)
+                awake = nil
+            } else if !sessions.isEmpty, awake == nil {
+                awake = ProcessInfo.processInfo.beginActivity(
+                    options: .userInitiatedAllowingIdleSystemSleep, reason: "Agents are running")
+            }
+        }
+    }
+    private var awake: NSObjectProtocol?
     private var selected: String?
     /// The agent shown in each workspace, by workspace id. Defaults to the first.
     private var shownAgent: [String: String] = [:]
@@ -22,6 +35,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var reportedError: String?
 
     var runningSessions: Int { sessions.count }
+    var busySessions: Int {
+        store.snapshot.projects.flatMap(\.workspaces).flatMap(\.agents)
+            .filter { sessions[$0.id] != nil && ($0.activity == .working || $0.activity == .waiting) }.count
+    }
 
     init() {
         let window = NSWindow(
@@ -373,10 +390,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc func stopAgent(_ sender: Any?) {
         guard let (project, ws) = current, let agent = agent(in: ws) else { return }
-        guard agent.activity == .working || agent.activity == .waiting else {
-            return close(agent, in: ws, project)
+        let text: String
+        switch agent.activity {
+        case _ where agent.pid == nil: return close(agent, in: ws, project)
+        case .idle, .done: return close(agent, in: ws, project)
+        case .working, .waiting: text = "It is in the middle of a turn. The session is kept."
+        case nil: text = "\(agent.kind) does not report whether it is working. The session is kept."
         }
-        ask("Stop \(agent.slug)?", "It is in the middle of a turn. The session is kept.", button: "Stop") {
+        ask("Stop \(agent.slug)?", text, button: "Stop") {
             [weak self] in self?.close(agent, in: ws, project)
         }
     }

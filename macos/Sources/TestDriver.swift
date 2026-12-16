@@ -52,8 +52,35 @@
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: main.window!.windowNumber,
                     context: nil, characters: p[0], charactersIgnoringModifiers: p[0], isARepeat: false,
                     keyCode: UInt16(p[1])!)!
-                NSApp.sendEvent(event)
+                // Through the run loop, as a real key: a dialog then blocks only itself.
+                NSApp.postEvent(event, atStart: false)
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 print("after ⌘\(p[0]): \(main.window!.title), terminal=\(main.debugTerminal != nil), visible=\(main.window!.isVisible), sheet=\(main.window!.attachedSheet != nil)")
+            case "modal":  // modal <button title>: clicks it in the app-modal dialog
+                let buttons = NSApp.modalWindow.map { views(in: $0.contentView!) } ?? []
+                print("dialog:", buttons.map { $0.title + ($0.keyEquivalent == "\r" ? " (default)" : "") })
+                let title = arg
+                // From a timer: terminating must not start inside this task.
+                let timer = Timer(timeInterval: 0, repeats: false) { _ in
+                    buttons.first { $0.title == title }?.performClick(nil)
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                print("after \(arg): hidden=\(NSApp.isHidden), agents=\(main.runningSessions)")
+            case "logout":  // the quit request macOS sends when the session ends
+                let quit = NSAppleEventDescriptor(
+                    eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication),
+                    targetDescriptor: .init(processIdentifier: getpid()),
+                    returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+                if arg != "plain" {
+                    quit.setAttribute(.init(enumCode: OSType(kAELogOut)), forKeyword: AEKeyword(kAEQuitReason))
+                }
+                let timer = Timer(timeInterval: 0, repeats: false) { _ in
+                    _ = try? quit.sendEvent(options: .noReply, timeout: 1)
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                print("still here, dialog=\(NSApp.modalWindow != nil)")
             case "ctrl":  // ctrl <characters in the active layout> <key code>
                 let p = arg.split(separator: " ").map(String.init)
                 key(p[0], code: UInt16(p[1])!, .control, main)
@@ -71,6 +98,10 @@
             case "quit": exit(0)
             default: print("unknown command: \(line)")
             }
+        }
+
+        private static func views(in view: NSView) -> [NSButton] {
+            view.subviews.flatMap { views(in: $0) } + [view].compactMap { $0 as? NSButton }.filter { !$0.title.isEmpty }
         }
 
         @MainActor
