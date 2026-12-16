@@ -69,13 +69,13 @@ pub fn mark(path: &Path, activity: Activity) -> Result<()> {
 
 /// The agent's last reported activity, if it reports any. Only meaningful while
 /// the agent is running.
-pub fn read(store: &Store, project: &str, dir: &str, ws: &str, id: &str) -> Option<Activity> {
-    read_file(&store.agent_state_path(project, dir, ws, id))
+pub fn read(store: &Store, project: &str, ws: &str, id: &str) -> Option<Activity> {
+    read_file(&store.agent_state_path(project, ws, id))
 }
 
 /// Forgets the reported activity (idempotent).
-pub fn clear(store: &Store, project: &str, dir: &str, ws: &str, id: &str) {
-    let _ = std::fs::remove_file(store.agent_state_path(project, dir, ws, id));
+pub fn clear(store: &Store, project: &str, ws: &str, id: &str) {
+    let _ = std::fs::remove_file(store.agent_state_path(project, ws, id));
 }
 
 fn read_file(path: &Path) -> Option<Activity> {
@@ -158,18 +158,15 @@ mod tests {
     fn mark_read_clear() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::new(tmp.path());
-        let path = store.agent_state_path("p", "main", "ws", "main");
+        let path = store.agent_state_path("p", "ws", "main");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
-        assert_eq!(read(&store, "p", "main", "ws", "main"), None);
+        assert_eq!(read(&store, "p", "ws", "main"), None);
         mark(&path, Activity::Working).unwrap();
-        assert_eq!(
-            read(&store, "p", "main", "ws", "main"),
-            Some(Activity::Working)
-        );
-        clear(&store, "p", "main", "ws", "main");
-        assert_eq!(read(&store, "p", "main", "ws", "main"), None);
-        clear(&store, "p", "main", "ws", "main"); // idempotent
+        assert_eq!(read(&store, "p", "ws", "main"), Some(Activity::Working));
+        clear(&store, "p", "ws", "main");
+        assert_eq!(read(&store, "p", "ws", "main"), None);
+        clear(&store, "p", "ws", "main"); // idempotent
     }
 
     #[test]

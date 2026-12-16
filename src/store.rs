@@ -5,6 +5,10 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
 
+/// Folder of a project that holds its workspaces. Agents tie their sessions to
+/// the path they run in, so it has to stay what it is.
+pub(crate) const WORKSPACES: &str = "main";
+
 /// Root of the on-disk data the tool manages, normally `~/.mustr`.
 ///
 /// The root is injected rather than hardcoded so tests can point at a temp
@@ -55,58 +59,57 @@ impl Store {
         self.project_dir(project).join("config.toml")
     }
 
-    /// Directory for a dir inside a project.
-    pub fn dir_path(&self, project: &str, dir: &str) -> PathBuf {
-        self.project_dir(project).join(dir)
+    /// Directory holding a project's workspaces.
+    pub fn workspaces_dir(&self, project: &str) -> PathBuf {
+        self.project_dir(project).join(WORKSPACES)
     }
 
-    /// Path to a dir's manifest.
-    pub fn dir_manifest_path(&self, project: &str, dir: &str) -> PathBuf {
-        self.dir_path(project, dir).join("dir.toml")
+    /// Directory holding the workspaces that were removed but not yet deleted.
+    pub fn trash_dir(&self, project: &str) -> PathBuf {
+        self.project_dir(project).join("trash")
     }
 
-    /// Directory for a workspace inside a project's dir.
-    pub fn workspace_path(&self, project: &str, dir: &str, slug: &str) -> PathBuf {
-        self.dir_path(project, dir).join(slug)
+    /// Directory for a workspace inside a project.
+    pub fn workspace_path(&self, project: &str, slug: &str) -> PathBuf {
+        self.workspaces_dir(project).join(slug)
     }
 
     /// Path to a workspace's manifest.
-    pub fn workspace_manifest_path(&self, project: &str, dir: &str, slug: &str) -> PathBuf {
-        self.workspace_path(project, dir, slug)
-            .join("workspace.toml")
+    pub fn workspace_manifest_path(&self, project: &str, slug: &str) -> PathBuf {
+        self.workspace_path(project, slug).join("workspace.toml")
     }
 
     /// The `src/` dir of a workspace, where sources are materialized.
-    pub fn workspace_src_dir(&self, project: &str, dir: &str, slug: &str) -> PathBuf {
-        self.workspace_path(project, dir, slug).join("src")
+    pub fn workspace_src_dir(&self, project: &str, slug: &str) -> PathBuf {
+        self.workspace_path(project, slug).join("src")
     }
 
     /// Path to an agent record inside a workspace's `agents/` dir.
-    pub fn agent_manifest_path(&self, project: &str, dir: &str, ws: &str, slug: &str) -> PathBuf {
-        self.workspace_path(project, dir, ws)
+    pub fn agent_manifest_path(&self, project: &str, ws: &str, slug: &str) -> PathBuf {
+        self.workspace_path(project, ws)
             .join("agents")
             .join(format!("{slug}.toml"))
     }
 
     /// Path to an agent's run lock (holds the live child pid while open).
-    pub fn agent_lock_path(&self, project: &str, dir: &str, ws: &str, slug: &str) -> PathBuf {
-        self.workspace_path(project, dir, ws)
+    pub fn agent_lock_path(&self, project: &str, ws: &str, slug: &str) -> PathBuf {
+        self.workspace_path(project, ws)
             .join("agents")
             .join(format!("{slug}.lock"))
     }
 
     /// Path to an agent's last reported activity (see [`crate::activity`]). Named
     /// by id: a running agent keeps writing here after it is renamed.
-    pub fn agent_state_path(&self, project: &str, dir: &str, ws: &str, id: &str) -> PathBuf {
-        self.workspace_path(project, dir, ws)
+    pub fn agent_state_path(&self, project: &str, ws: &str, id: &str) -> PathBuf {
+        self.workspace_path(project, ws)
             .join("agents")
             .join(format!("{id}.state"))
     }
 
     /// Path to a request to open an agent in the GUI (see
     /// [`crate::agent::request_start`]). Named by id, like the state.
-    pub fn agent_start_path(&self, project: &str, dir: &str, ws: &str, id: &str) -> PathBuf {
-        self.workspace_path(project, dir, ws)
+    pub fn agent_start_path(&self, project: &str, ws: &str, id: &str) -> PathBuf {
+        self.workspace_path(project, ws)
             .join("agents")
             .join(format!("{id}.start"))
     }

@@ -30,13 +30,13 @@ struct Registry {
 
 /// Lists a project's sources, sorted by slug.
 pub fn list(store: &Store, project: &str) -> Result<Vec<Source>> {
-    ensure_project(store, project)?;
+    crate::project::ensure_exists(store, project)?;
     Ok(load(store, project)?.into_values().collect())
 }
 
 /// Looks up a single source by slug.
 pub fn get(store: &Store, project: &str, slug: &str) -> Result<Source> {
-    ensure_project(store, project)?;
+    crate::project::ensure_exists(store, project)?;
     load(store, project)?
         .remove(slug)
         .ok_or_else(|| Error::NotFound {
@@ -48,7 +48,7 @@ pub fn get(store: &Store, project: &str, slug: &str) -> Result<Source> {
 /// Registers a directory as a source. The path must exist and be a directory;
 /// whether it is a git repo is decided later, at worktree time.
 pub fn add(store: &Store, project: &str, path: &str, slug: Option<&str>) -> Result<Source> {
-    ensure_project(store, project)?;
+    crate::project::ensure_exists(store, project)?;
     let abs = canonicalize(path)?;
     if !abs.is_dir() {
         return Err(Error::InvalidSource {
@@ -62,7 +62,7 @@ pub fn add(store: &Store, project: &str, path: &str, slug: Option<&str>) -> Resu
 
 /// Removes a source entry. The real dir is untouched.
 pub fn remove(store: &Store, project: &str, slug: &str) -> Result<()> {
-    ensure_project(store, project)?;
+    crate::project::ensure_exists(store, project)?;
     let mut sources = load(store, project)?;
     if sources.remove(slug).is_none() {
         return Err(Error::NotFound {
@@ -75,7 +75,7 @@ pub fn remove(store: &Store, project: &str, slug: &str) -> Result<()> {
 
 /// Renames a source's slug, preserving its path.
 pub fn rename(store: &Store, project: &str, slug: &str, new: &str) -> Result<Source> {
-    ensure_project(store, project)?;
+    crate::project::ensure_exists(store, project)?;
     let mut sources = load(store, project)?;
     let Some(mut source) = sources.remove(slug) else {
         return Err(Error::NotFound {
@@ -101,17 +101,6 @@ pub fn rename(store: &Store, project: &str, slug: &str, new: &str) -> Result<Sou
     sources.insert(new_slug, source.clone());
     save(store, project, &sources)?;
     Ok(source)
-}
-
-fn ensure_project(store: &Store, project: &str) -> Result<()> {
-    if store.project_manifest_path(project).is_file() {
-        Ok(())
-    } else {
-        Err(Error::NotFound {
-            kind: "project",
-            slug: project.to_string(),
-        })
-    }
 }
 
 fn insert(store: &Store, project: &str, source: Source) -> Result<Source> {

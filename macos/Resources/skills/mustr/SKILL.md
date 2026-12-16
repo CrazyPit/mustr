@@ -15,8 +15,7 @@ mustr keeps work in projects → workspaces → agents, under `~/.mustr`. The mu
 shows the same data and follows every change made here at once.
 
 Inside a workspace folder the project and the workspace are known from the current
-directory. Elsewhere name them: `-p <project>` and `-w <workspace>`. Workspaces are
-addressed `[dir/]name`; the dir is `main` unless given (`pinned`, `trash`).
+directory. Elsewhere name them: `-p <project>` and `-w <workspace>`.
 
 ## Look around
 
@@ -56,7 +55,7 @@ mustr a open --gui -p webapp -w tb-123 -m "Fix the login redirect. Ticket TB-123
 
 ```bash
 mustr w rm tb-123 -p webapp        # to mustr's trash; worktrees and branches stay
-mustr w mv trash/tb-123 main -p webapp   # and back
+mustr w restore tb-123 -p webapp   # and back
 ```
 
 - If an agent runs there, `rm` refuses. Do not add `--force`, which stops it, unless

@@ -33,9 +33,6 @@ pub enum Error {
     #[error("'{name}' is not a valid name")]
     InvalidName { name: String },
 
-    #[error("'{slug}' is a reserved folder and cannot be modified")]
-    Reserved { slug: String },
-
     #[error("project '{project}' is limited to a single workspace")]
     SingleWorkspace { project: String },
 

@@ -44,15 +44,14 @@ pub enum Materialize {
 pub fn add(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     target: &str,
     mode: Materialize,
 ) -> Result<Mount> {
-    ensure_workspace(store, project, dir, workspace)?;
+    ensure_workspace(store, project, workspace)?;
     let (slug, path) = resolve_target(store, project, target)?;
 
-    let src_dir = store.workspace_src_dir(project, dir, workspace);
+    let src_dir = store.workspace_src_dir(project, workspace);
     std::fs::create_dir_all(&src_dir).map_err(|e| Error::io(&src_dir, e))?;
     let dest = src_dir.join(&slug);
     if dest.symlink_metadata().is_ok() {
@@ -89,9 +88,9 @@ pub fn add(
 }
 
 /// Symlinks every registered project source not already present in `src/`.
-pub fn add_all(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<Vec<Mount>> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let src_dir = store.workspace_src_dir(project, dir, workspace);
+pub fn add_all(store: &Store, project: &str, workspace: &str) -> Result<Vec<Mount>> {
+    ensure_workspace(store, project, workspace)?;
+    let src_dir = store.workspace_src_dir(project, workspace);
     let mut added = Vec::new();
     for source in source::list(store, project)? {
         if src_dir.join(&source.slug).symlink_metadata().is_ok() {
@@ -100,7 +99,6 @@ pub fn add_all(store: &Store, project: &str, dir: &str, workspace: &str) -> Resu
         added.push(add(
             store,
             project,
-            dir,
             workspace,
             &source.slug,
             Materialize::Link,
@@ -115,13 +113,12 @@ pub fn add_all(store: &Store, project: &str, dir: &str, workspace: &str) -> Resu
 pub fn convert_to_worktree(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     branch: Option<&str>,
 ) -> Result<Mount> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let dest = store.workspace_src_dir(project, dir, workspace).join(slug);
+    ensure_workspace(store, project, workspace)?;
+    let dest = store.workspace_src_dir(project, workspace).join(slug);
     let Ok(meta) = dest.symlink_metadata() else {
         return Err(Error::NotFound {
             kind: "source",
@@ -187,18 +184,21 @@ fn resolve_target(store: &Store, project: &str, target: &str) -> Result<(String,
 }
 
 /// Lists the sources materialized in the workspace's `src/`, sorted by slug.
-pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<Vec<Mount>> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let src_dir = store.workspace_src_dir(project, dir, workspace);
-    let entries = match std::fs::read_dir(&src_dir) {
+pub fn list(store: &Store, project: &str, workspace: &str) -> Result<Vec<Mount>> {
+    ensure_workspace(store, project, workspace)?;
+    list_in(&store.workspace_src_dir(project, workspace))
+}
+
+fn list_in(src_dir: &Path) -> Result<Vec<Mount>> {
+    let entries = match std::fs::read_dir(src_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(Error::io(&src_dir, e)),
+        Err(e) => return Err(Error::io(src_dir, e)),
     };
 
     let mut mounts = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|e| Error::io(&src_dir, e))?;
+        let entry = entry.map_err(|e| Error::io(src_dir, e))?;
         let Some(slug) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
@@ -230,13 +230,12 @@ pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<
 pub fn remove(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     force: bool,
 ) -> Result<()> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let path = store.workspace_src_dir(project, dir, workspace).join(slug);
+    ensure_workspace(store, project, workspace)?;
+    let path = store.workspace_src_dir(project, workspace).join(slug);
     let Ok(meta) = path.symlink_metadata() else {
         return Err(Error::NotFound {
             kind: "source",
@@ -261,37 +260,39 @@ pub fn remove(
 }
 
 /// Repairs the git links of every worktree in `src/` after the workspace folder
-/// moved (re-points the admin `gitdir` back-link). Best-effort per worktree.
-pub fn repair_worktrees(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<()> {
-    for mount in list(store, project, dir, workspace)? {
-        if matches!(mount.kind, MountKind::Worktree { .. }) {
-            let path = store
-                .workspace_src_dir(project, dir, workspace)
-                .join(&mount.slug);
-            let _ = git_run(&path, &["worktree", "repair"]);
+/// moved to `workspace` (re-points the admin `gitdir` back-link). Best-effort per
+/// worktree.
+pub(crate) fn repair_worktrees(workspace: &Path) -> Result<()> {
+    for path in worktrees(workspace)? {
+        let _ = git_run(&path, &["worktree", "repair"]);
+    }
+    Ok(())
+}
+
+/// Detaches every worktree in `src/` of the workspace folder from its source repo
+/// (`git worktree remove --force`), leaving the branch intact. Call before
+/// permanently deleting the workspace so source repos aren't left with prunable
+/// entries. Best-effort.
+pub(crate) fn remove_worktrees(workspace: &Path) -> Result<()> {
+    for path in worktrees(workspace)? {
+        if let Some(repo) = git_common_repo(&path) {
+            let _ = git_run(
+                &repo,
+                &["worktree", "remove", "--force", &path.to_string_lossy()],
+            );
         }
     }
     Ok(())
 }
 
-/// Detaches every worktree in `src/` from its source repo (`git worktree remove
-/// --force`), leaving the branch intact. Call before permanently deleting the
-/// workspace so source repos aren't left with prunable entries. Best-effort.
-pub fn remove_worktrees(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<()> {
-    for mount in list(store, project, dir, workspace)? {
-        if matches!(mount.kind, MountKind::Worktree { .. }) {
-            let path = store
-                .workspace_src_dir(project, dir, workspace)
-                .join(&mount.slug);
-            if let Some(repo) = git_common_repo(&path) {
-                let _ = git_run(
-                    &repo,
-                    &["worktree", "remove", "--force", &path.to_string_lossy()],
-                );
-            }
-        }
-    }
-    Ok(())
+/// The worktrees in `src/` of a workspace folder, wherever it is.
+fn worktrees(workspace: &Path) -> Result<Vec<PathBuf>> {
+    let src = workspace.join("src");
+    Ok(list_in(&src)?
+        .into_iter()
+        .filter(|m| matches!(m.kind, MountKind::Worktree { .. }))
+        .map(|m| src.join(m.slug))
+        .collect())
 }
 
 /// Whether `path` is inside a git work tree.
@@ -338,11 +339,8 @@ fn git_common_repo(worktree: &Path) -> Option<PathBuf> {
     Path::new(&common).parent().map(Path::to_path_buf)
 }
 
-fn ensure_workspace(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<()> {
-    if store
-        .workspace_manifest_path(project, dir, workspace)
-        .is_file()
-    {
+fn ensure_workspace(store: &Store, project: &str, workspace: &str) -> Result<()> {
+    if store.workspace_manifest_path(project, workspace).is_file() {
         Ok(())
     } else {
         Err(Error::NotFound {
@@ -432,7 +430,7 @@ mod tests {
         let store = Store::new(tmp.path());
         store.ensure().unwrap();
         crate::project::add(&store, "proj").unwrap();
-        crate::workspace::add(&store, "proj", "main", "ws", None).unwrap();
+        crate::workspace::add(&store, "proj", "ws", None).unwrap();
         (tmp, store)
     }
 
@@ -468,7 +466,7 @@ mod tests {
     }
 
     fn src_path(store: &Store, slug: &str) -> PathBuf {
-        store.workspace_src_dir("proj", "main", "ws").join(slug)
+        store.workspace_src_dir("proj", "ws").join(slug)
     }
 
     fn git_out(dir: &Path, args: &[&str]) -> String {
@@ -493,7 +491,7 @@ mod tests {
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
 
-        let m = add(&store, "proj", "main", "ws", "backend", worktree(None)).unwrap();
+        let m = add(&store, "proj", "ws", "backend", worktree(None)).unwrap();
 
         assert_eq!(m.slug, "backend");
         assert_eq!(
@@ -511,15 +509,7 @@ mod tests {
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
 
-        let m = add(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            "backend",
-            worktree(Some("feature-x")),
-        )
-        .unwrap();
+        let m = add(&store, "proj", "ws", "backend", worktree(Some("feature-x"))).unwrap();
         assert_eq!(
             m.kind,
             MountKind::Worktree {
@@ -534,7 +524,7 @@ mod tests {
         let d = make_dir(tmp.path(), "plain");
         source::add(&store, "proj", d.to_str().unwrap(), Some("plain")).unwrap();
         assert!(matches!(
-            add(&store, "proj", "main", "ws", "plain", worktree(None)),
+            add(&store, "proj", "ws", "plain", worktree(None)),
             Err(Error::InvalidSource { .. })
         ));
     }
@@ -545,7 +535,7 @@ mod tests {
         let d = make_dir(tmp.path(), "designs");
         source::add(&store, "proj", d.to_str().unwrap(), Some("designs")).unwrap();
 
-        let m = add(&store, "proj", "main", "ws", "designs", Materialize::Link).unwrap();
+        let m = add(&store, "proj", "ws", "designs", Materialize::Link).unwrap();
 
         assert_eq!(
             m.kind,
@@ -562,15 +552,7 @@ mod tests {
         let d = make_dir(tmp.path(), "scratch-lib");
 
         // No registered source — pass the raw path.
-        let m = add(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            d.to_str().unwrap(),
-            Materialize::Link,
-        )
-        .unwrap();
+        let m = add(&store, "proj", "ws", d.to_str().unwrap(), Materialize::Link).unwrap();
 
         assert_eq!(m.slug, "scratch-lib");
         assert!(src_path(&store, "scratch-lib").is_symlink());
@@ -581,15 +563,7 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "vendor-lib", "main");
 
-        let m = add(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            repo.to_str().unwrap(),
-            worktree(None),
-        )
-        .unwrap();
+        let m = add(&store, "proj", "ws", repo.to_str().unwrap(), worktree(None)).unwrap();
 
         assert_eq!(m.slug, "vendor-lib");
         assert_eq!(
@@ -605,7 +579,7 @@ mod tests {
     fn add_unknown_target_that_is_not_a_path_errors() {
         let (_tmp, store) = setup();
         assert!(matches!(
-            add(&store, "proj", "main", "ws", "ghost", Materialize::Link),
+            add(&store, "proj", "ws", "ghost", Materialize::Link),
             Err(Error::InvalidSource { .. })
         ));
     }
@@ -615,9 +589,9 @@ mod tests {
         let (tmp, store) = setup();
         let d = make_dir(tmp.path(), "designs");
         source::add(&store, "proj", d.to_str().unwrap(), Some("designs")).unwrap();
-        add(&store, "proj", "main", "ws", "designs", Materialize::Link).unwrap();
+        add(&store, "proj", "ws", "designs", Materialize::Link).unwrap();
         assert!(matches!(
-            add(&store, "proj", "main", "ws", "designs", Materialize::Link),
+            add(&store, "proj", "ws", "designs", Materialize::Link),
             Err(Error::AlreadyExists { kind: "source", .. })
         ));
     }
@@ -627,10 +601,10 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "backend", Materialize::Link).unwrap();
+        add(&store, "proj", "ws", "backend", Materialize::Link).unwrap();
         assert!(src_path(&store, "backend").is_symlink());
 
-        let m = convert_to_worktree(&store, "proj", "main", "ws", "backend", None).unwrap();
+        let m = convert_to_worktree(&store, "proj", "ws", "backend", None).unwrap();
 
         assert_eq!(
             m.kind,
@@ -647,9 +621,9 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "backend", worktree(None)).unwrap();
+        add(&store, "proj", "ws", "backend", worktree(None)).unwrap();
         assert!(matches!(
-            convert_to_worktree(&store, "proj", "main", "ws", "backend", None),
+            convert_to_worktree(&store, "proj", "ws", "backend", None),
             Err(Error::InvalidSource { .. })
         ));
     }
@@ -659,9 +633,9 @@ mod tests {
         let (tmp, store) = setup();
         let d = make_dir(tmp.path(), "designs");
         source::add(&store, "proj", d.to_str().unwrap(), Some("designs")).unwrap();
-        add(&store, "proj", "main", "ws", "designs", Materialize::Link).unwrap();
+        add(&store, "proj", "ws", "designs", Materialize::Link).unwrap();
         assert!(matches!(
-            convert_to_worktree(&store, "proj", "main", "ws", "designs", None),
+            convert_to_worktree(&store, "proj", "ws", "designs", None),
             Err(Error::InvalidSource { .. })
         ));
     }
@@ -674,12 +648,12 @@ mod tests {
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
         source::add(&store, "proj", d.to_str().unwrap(), Some("designs")).unwrap();
 
-        let added = add_all(&store, "proj", "main", "ws").unwrap();
+        let added = add_all(&store, "proj", "ws").unwrap();
         assert_eq!(added.len(), 2);
         // Everything is a symlink under --all, even the git repo.
         assert!(src_path(&store, "backend").is_symlink());
         assert!(src_path(&store, "designs").is_symlink());
-        assert_eq!(list(&store, "proj", "main", "ws").unwrap().len(), 2);
+        assert_eq!(list(&store, "proj", "ws").unwrap().len(), 2);
     }
 
     #[test]
@@ -687,7 +661,7 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "backend", worktree(None)).unwrap();
+        add(&store, "proj", "ws", "backend", worktree(None)).unwrap();
         assert_eq!(
             git_out(&repo, &["worktree", "list", "--porcelain"])
                 .matches("worktree ")
@@ -695,7 +669,7 @@ mod tests {
             2
         );
 
-        remove_worktrees(&store, "proj", "main", "ws").unwrap();
+        remove_worktrees(&store.workspace_path("proj", "ws")).unwrap();
 
         assert_eq!(
             git_out(&repo, &["worktree", "list", "--porcelain"])
@@ -712,18 +686,18 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "backend", worktree(None)).unwrap();
+        add(&store, "proj", "ws", "backend", worktree(None)).unwrap();
 
-        let from = store.workspace_path("proj", "main", "ws");
-        let to = store.workspace_path("proj", "pinned", "ws");
+        let from = store.workspace_path("proj", "ws");
+        let to = store.workspace_path("proj", "moved");
         std::fs::rename(&from, &to).unwrap();
         assert!(git_out(&repo, &["worktree", "list"]).contains("prunable"));
 
-        repair_worktrees(&store, "proj", "pinned", "ws").unwrap();
+        repair_worktrees(&to).unwrap();
 
         let listing = git_out(&repo, &["worktree", "list"]);
         assert!(!listing.contains("prunable"));
-        assert!(listing.contains("pinned"));
+        assert!(listing.contains("moved"));
     }
 
     #[test]
@@ -733,10 +707,10 @@ mod tests {
         let repo = init_repo(tmp.path(), "alpha", "main");
         source::add(&store, "proj", d.to_str().unwrap(), Some("zeta")).unwrap();
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "zeta", Materialize::Link).unwrap();
-        add(&store, "proj", "main", "ws", "alpha", worktree(None)).unwrap();
+        add(&store, "proj", "ws", "zeta", Materialize::Link).unwrap();
+        add(&store, "proj", "ws", "alpha", worktree(None)).unwrap();
 
-        let slugs: Vec<_> = list(&store, "proj", "main", "ws")
+        let slugs: Vec<_> = list(&store, "proj", "ws")
             .unwrap()
             .into_iter()
             .map(|m| m.slug)
@@ -749,9 +723,9 @@ mod tests {
         let (tmp, store) = setup();
         let d = make_dir(tmp.path(), "designs");
         source::add(&store, "proj", d.to_str().unwrap(), Some("designs")).unwrap();
-        add(&store, "proj", "main", "ws", "designs", Materialize::Link).unwrap();
+        add(&store, "proj", "ws", "designs", Materialize::Link).unwrap();
 
-        remove(&store, "proj", "main", "ws", "designs", false).unwrap();
+        remove(&store, "proj", "ws", "designs", false).unwrap();
 
         assert!(!src_path(&store, "designs").exists());
         assert!(src_path(&store, "designs").symlink_metadata().is_err());
@@ -763,9 +737,9 @@ mod tests {
         let (tmp, store) = setup();
         let repo = init_repo(tmp.path(), "backend", "main");
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
-        add(&store, "proj", "main", "ws", "backend", worktree(None)).unwrap();
+        add(&store, "proj", "ws", "backend", worktree(None)).unwrap();
 
-        remove(&store, "proj", "main", "ws", "backend", false).unwrap();
+        remove(&store, "proj", "ws", "backend", false).unwrap();
         assert!(!src_path(&store, "backend").exists());
     }
 
@@ -773,7 +747,7 @@ mod tests {
     fn remove_unknown_errors() {
         let (_tmp, store) = setup();
         assert!(matches!(
-            remove(&store, "proj", "main", "ws", "ghost", false),
+            remove(&store, "proj", "ws", "ghost", false),
             Err(Error::NotFound { kind: "source", .. })
         ));
     }
@@ -785,15 +759,7 @@ mod tests {
         source::add(&store, "proj", repo.to_str().unwrap(), None).unwrap();
         // Fresh branch cut from detected base (master) — the new worktree branch
         // shares master's commit.
-        add(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            "legacy",
-            worktree(Some("topic")),
-        )
-        .unwrap();
+        add(&store, "proj", "ws", "legacy", worktree(Some("topic"))).unwrap();
         let head = git_out(
             src_path(&store, "legacy").as_path(),
             &["rev-parse", "topic"],

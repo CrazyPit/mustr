@@ -2,7 +2,6 @@ pub mod activity;
 pub mod agent;
 pub mod config;
 pub mod context;
-pub mod dir;
 pub mod error;
 pub mod mount;
 pub mod project;

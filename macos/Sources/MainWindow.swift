@@ -397,7 +397,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             "MUSTR_APP_LAUNCH": Bundle.main.path(forResource: "launch", ofType: "sh")!,
             "MUSTR_APP_BIN": Mustr.shared.binary,
             "MUSTR_APP_PROJECT": project.slug,
-            "MUSTR_APP_WORKSPACE": ws.dir + "/" + ws.slug,
+            "MUSTR_APP_WORKSPACE": ws.slug,
             "MUSTR_APP_AGENT": agent.slug,
             "MUSTR_APP_PROMPT": prompt,
         ]
@@ -719,13 +719,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NSPasteboard.general.setString(ws.path, forType: .string)
     }
 
-    @objc func togglePin(_ sender: Any?) {
-        guard let (project, ws) = current else { return }
-        var args = ws.target(in: project.slug)
-        args["to"] = ws.dir == "pinned" ? "main" : "pinned"
-        change("move_workspace", args)
-    }
-
     @objc func trashWorkspace(_ sender: Any?) {
         guard let (project, ws) = current else { return }
         ask("Move \(ws.slug) to mustr's trash?", "Worktrees and branches are kept until the trash is emptied.", button: "Move to Trash") {
@@ -817,7 +810,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return [
                 on("New Agent…", MainWindowController.newAgent),
                 .separator(),
-                on(ws.dir == "pinned" ? "Unpin" : "Pin", MainWindowController.togglePin),
                 on("Rename…", MainWindowController.renameWorkspace),
                 on("Show in Finder", MainWindowController.revealWorkspace),
                 on("Copy Path", MainWindowController.copyPath),

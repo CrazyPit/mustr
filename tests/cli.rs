@@ -223,107 +223,6 @@ fn rename_changes_slug() {
 }
 
 #[test]
-fn dir_list_shows_reserved_folders() {
-    let cli = with_project();
-
-    cli.cmd()
-        .args(["dir", "list"])
-        .assert()
-        .success()
-        .stdout(contains("main").and(contains("pinned")));
-}
-
-#[test]
-fn dir_add_then_list() {
-    let cli = with_project();
-
-    cli.cmd().args(["dir", "add", "Notes"]).assert().success();
-
-    cli.cmd()
-        .args(["d", "ls"])
-        .assert()
-        .success()
-        .stdout(contains("notes"));
-}
-
-#[test]
-fn dir_rm_reserved_fails() {
-    let cli = with_project();
-
-    cli.cmd()
-        .args(["dir", "rm", "main", "--yes"])
-        .assert()
-        .failure()
-        .stderr(contains("reserved"));
-}
-
-#[test]
-fn dir_rm_with_yes_deletes() {
-    let cli = with_project();
-    cli.cmd().args(["dir", "add", "scratch"]).assert().success();
-
-    cli.cmd()
-        .args(["dir", "rm", "scratch", "--yes"])
-        .assert()
-        .success();
-
-    cli.cmd()
-        .args(["dir", "list"])
-        .assert()
-        .success()
-        .stdout(contains("scratch").not());
-}
-
-#[test]
-fn dir_rename_changes_slug() {
-    let cli = with_project();
-    cli.cmd().args(["dir", "add", "abc"]).assert().success();
-
-    cli.cmd()
-        .args(["dir", "rename", "abc", "Super Subproject"])
-        .assert()
-        .success();
-
-    cli.cmd()
-        .args(["dir", "list"])
-        .assert()
-        .success()
-        .stdout(contains("super-subproject").and(contains("abc").not()));
-}
-
-#[test]
-fn dir_project_flag_targets_another_project() {
-    let cli = Cli::new();
-    cli.cmd()
-        .args(["project", "add", "alpha"])
-        .assert()
-        .success(); // default
-    cli.cmd()
-        .args(["project", "add", "beta"])
-        .assert()
-        .success();
-
-    // Add to beta via the flag, placed after the subcommand.
-    cli.cmd()
-        .args(["dir", "add", "extradir", "-p", "beta"])
-        .assert()
-        .success();
-
-    cli.cmd()
-        .args(["dir", "ls", "--project", "beta"])
-        .assert()
-        .success()
-        .stdout(contains("extradir"));
-
-    // The other project (alpha) does not have it.
-    cli.cmd()
-        .args(["dir", "ls", "-p", "alpha"])
-        .assert()
-        .success()
-        .stdout(contains("extradir").not());
-}
-
-#[test]
 fn project_mv_alias_renames() {
     let cli = Cli::new();
     cli.cmd().args(["project", "add", "old"]).assert().success();
@@ -338,30 +237,6 @@ fn project_mv_alias_renames() {
         .assert()
         .success()
         .stdout(contains("\n    new").and(contains("\n    old").not()));
-}
-
-#[test]
-fn dir_mv_alias_renames() {
-    let cli = with_project();
-    cli.cmd().args(["dir", "add", "old"]).assert().success();
-
-    cli.cmd().args(["d", "mv", "old", "new"]).assert().success();
-
-    cli.cmd()
-        .args(["dir", "list"])
-        .assert()
-        .success()
-        .stdout(contains("new").and(contains("old").not()));
-}
-
-#[test]
-fn dir_without_any_project_fails() {
-    let cli = Cli::new();
-    cli.cmd()
-        .args(["dir", "list"])
-        .assert()
-        .failure()
-        .stderr(contains("project"));
 }
 
 /// Creates a project `proj` and runs later commands from inside it, so the
@@ -407,49 +282,98 @@ fn project_single_limits_it_to_one_workspace() {
 }
 
 #[test]
-fn ws_add_lists_with_description_and_prefix() {
+fn ws_add_lists_with_description() {
     let cli = with_project();
     cli.cmd()
         .args(["w", "add", "tb-123", "-d", "Fix bug"])
         .assert()
         .success();
-
-    // Single dir: no prefix.
-    cli.cmd()
-        .args(["w", "ls", "main"])
-        .assert()
-        .success()
-        .stdout(
-            contains("tb-123")
-                .and(contains("Fix bug"))
-                .and(contains("main/tb-123").not()),
-        );
-
-    // All dirs: prefixed.
     cli.cmd()
         .args(["w", "ls"])
         .assert()
         .success()
-        .stdout(contains("main/tb-123"));
+        .stdout(contains("    tb-123  Fix bug"));
 }
 
 #[test]
-fn ws_rm_soft_moves_to_trash() {
+fn ws_goes_to_the_trash_and_back() {
     let cli = with_project();
-    cli.cmd().args(["w", "add", "x"]).assert().success();
-
-    cli.cmd().args(["w", "rm", "x"]).assert().success();
-
-    cli.cmd()
-        .args(["w", "ls", "trash"])
-        .assert()
+    let run = |args: &[&str]| cli.cmd().args(args).assert();
+    let in_trash = || contains("in trash");
+    run(&["w", "add", "x"]).success();
+    run(&["w", "rm", "x"])
         .success()
-        .stdout(contains("x"));
-    cli.cmd()
-        .args(["w", "ls", "main"])
-        .assert()
+        .stdout(contains("to trash"));
+
+    run(&["w", "ls"])
         .success()
-        .stdout(contains("x").not());
+        .stdout(contains("no matching workspaces"));
+    for flag in ["--all", "--trash"] {
+        run(&["w", "ls", flag])
+            .success()
+            .stdout(contains("    x ").and(in_trash()));
+    }
+
+    run(&["w", "restore", "x"]).success();
+    run(&["w", "ls", "--all"])
+        .success()
+        .stdout(contains("    x ").and(in_trash().not()));
+    run(&["w", "restore", "x"])
+        .failure()
+        .stderr(contains("not found"));
+}
+
+#[test]
+fn ws_purge_deletes_one_or_all_of_the_trash() {
+    let cli = with_project();
+    let run = |args: &[&str]| cli.cmd().args(args).assert();
+    for slug in ["p1", "p2", "p3"] {
+        run(&["w", "add", slug]).success();
+        run(&["w", "rm", slug]).success();
+    }
+    run(&["w", "purge", "p1"])
+        .failure()
+        .stderr(contains("--yes"));
+    run(&["w", "purge", "p1", "--yes"])
+        .success()
+        .stdout(contains("Purged 1 workspace"));
+    run(&["w", "ls", "--all"])
+        .success()
+        .stdout(contains("p1").not().and(contains("p2")));
+    run(&["w", "purge", "--yes"])
+        .success()
+        .stdout(contains("Purged 2 workspaces"));
+}
+
+#[test]
+fn ws_names_with_a_slash_are_refused() {
+    // Once `main/x` meant a workspace in a dir; it must not become `main-x`.
+    let cli = with_project();
+    for args in [
+        &["w", "add", "main/x"][..],
+        &["w", "rm", "trash/x", "-f"],
+        &["path", "main/x"],
+        &["a", "ls", "-w", "main/x"],
+        &["a", "open", "main/x/review"],
+    ] {
+        cli.cmd()
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(contains("is not a workspace name"));
+    }
+}
+
+#[test]
+fn project_flag_targets_another_project() {
+    let cli = with_project();
+    let run = |args: &[&str]| cli.cmd().args(args).assert();
+    run(&["project", "add", "beta"]).success();
+    run(&["w", "add", "extra", "-p", "beta"]).success();
+    run(&["w", "ls", "--project", "beta"])
+        .success()
+        .stdout(contains("extra"));
+    run(&["w", "ls"]).success().stdout(contains("extra").not());
 }
 
 #[test]
@@ -473,12 +397,12 @@ fn ws_rm_bare_removes_cwd_workspace() {
     // The cwd itself was just trashed — run the assertions from the project root.
     cli.cwd = Some(cli.root.join("projects").join("proj"));
     cli.cmd()
-        .args(["w", "ls", "trash"])
+        .args(["w", "ls", "--all"])
         .assert()
         .success()
-        .stdout(contains("cur"));
+        .stdout(contains("    cur ").and(contains("in trash")));
     cli.cmd()
-        .args(["w", "ls", "main"])
+        .args(["w", "ls"])
         .assert()
         .success()
         .stdout(contains("cur").not());
@@ -493,23 +417,6 @@ fn ws_rm_bare_outside_workspace_fails() {
         .assert()
         .failure()
         .stderr(contains("not inside a workspace"));
-}
-
-#[test]
-fn ws_rm_trash_permanent_with_yes() {
-    let cli = with_project();
-    cli.cmd().args(["w", "add", "x"]).assert().success();
-    cli.cmd().args(["w", "rm", "x"]).assert().success(); // -> trash/x
-
-    cli.cmd()
-        .args(["w", "rm", "trash/x", "--yes"])
-        .assert()
-        .success();
-    cli.cmd()
-        .args(["w", "ls", "trash"])
-        .assert()
-        .success()
-        .stdout(contains("no matching").or(contains("x").not()));
 }
 
 #[test]
@@ -529,7 +436,7 @@ fn ws_rm_permanent_without_confirm_refuses() {
 fn ws_rm_auto_suffix_is_reported() {
     let cli = with_project();
     cli.cmd().args(["w", "add", "dup"]).assert().success();
-    cli.cmd().args(["w", "rm", "dup"]).assert().success(); // trash/dup
+    cli.cmd().args(["w", "rm", "dup"]).assert().success(); // -> trash
     cli.cmd().args(["w", "add", "dup"]).assert().success();
 
     cli.cmd()
@@ -537,23 +444,6 @@ fn ws_rm_auto_suffix_is_reported() {
         .assert()
         .success()
         .stdout(contains("dup-2").and(contains("name was taken")));
-}
-
-#[test]
-fn ws_mv_between_dirs() {
-    let cli = with_project();
-    cli.cmd().args(["w", "add", "z"]).assert().success();
-
-    cli.cmd()
-        .args(["w", "mv", "z", "pinned"])
-        .assert()
-        .success();
-
-    cli.cmd()
-        .args(["w", "ls", "pinned"])
-        .assert()
-        .success()
-        .stdout(contains("z"));
 }
 
 #[test]
@@ -570,19 +460,15 @@ fn ws_rename_slug_and_description() {
         .assert()
         .success();
 
-    cli.cmd()
-        .args(["w", "ls", "main"])
-        .assert()
-        .success()
-        .stdout(
-            contains("b")
-                .and(contains("new desc"))
-                .and(contains("\na ").not()),
-        );
+    cli.cmd().args(["w", "ls"]).assert().success().stdout(
+        contains("b")
+            .and(contains("new desc"))
+            .and(contains("\na ").not()),
+    );
 }
 
 #[test]
-fn ws_grep_finds_by_description_with_prefix() {
+fn ws_grep_finds_by_description() {
     let cli = with_project();
     cli.cmd()
         .args(["w", "add", "login", "-d", "Fix incognito mode"])
@@ -593,22 +479,7 @@ fn ws_grep_finds_by_description_with_prefix() {
         .args(["w", "grep", "INCOG"])
         .assert()
         .success()
-        .stdout(contains("main/login"));
-}
-
-#[test]
-fn ws_purge_empties_trash() {
-    let cli = with_project();
-    cli.cmd().args(["w", "add", "p1"]).assert().success();
-    cli.cmd().args(["w", "rm", "p1"]).assert().success(); // -> trash
-
-    cli.cmd().args(["w", "purge", "--yes"]).assert().success();
-
-    cli.cmd()
-        .args(["w", "ls", "trash"])
-        .assert()
-        .success()
-        .stdout(contains("p1").not());
+        .stdout(contains("    login "));
 }
 
 #[test]
@@ -633,32 +504,6 @@ fn path_prints_workspace_directory() {
         .assert()
         .failure()
         .stderr(contains("not found"));
-}
-
-#[test]
-fn ws_ls_hides_trash_unless_all_or_trash_flag() {
-    let cli = with_project();
-    cli.cmd().args(["w", "add", "x"]).assert().success();
-    cli.cmd().args(["w", "rm", "x"]).assert().success(); // -> trash/x
-
-    // Default all-dirs listing excludes trash.
-    cli.cmd()
-        .args(["w", "ls"])
-        .assert()
-        .success()
-        .stdout(contains("trash/x").not());
-
-    // --all and --trash both reveal it.
-    cli.cmd()
-        .args(["w", "ls", "--all"])
-        .assert()
-        .success()
-        .stdout(contains("trash/x"));
-    cli.cmd()
-        .args(["w", "ls", "--trash"])
-        .assert()
-        .success()
-        .stdout(contains("trash/x"));
 }
 
 #[test]
@@ -1018,7 +863,7 @@ fn agent_ls_bare_project_flag_uses_cwd_project() {
         .args(["agent", "ls", "-p"])
         .assert()
         .success()
-        .stdout(contains("agents · proj").and(contains("main/tb-1/main")));
+        .stdout(contains("agents · proj").and(contains("  tb-1/main")));
 }
 
 #[test]
@@ -1122,13 +967,13 @@ fn agent_list_active_filters_running() {
         .args(["agent", "ls", "--active"])
         .assert()
         .success()
-        .stdout(contains("main/tb-1/main").and(contains("second").not()));
+        .stdout(contains("  tb-1/main").and(contains("second").not()));
 
     cli.cmd()
         .args(["agent", "ls"])
         .assert()
         .success()
-        .stdout(contains("main/tb-1/main").and(contains("main/tb-1/second")));
+        .stdout(contains("  tb-1/main").and(contains("  tb-1/second")));
 }
 
 #[test]
@@ -1180,11 +1025,11 @@ fn agent_close_by_full_path_from_outside_workspace() {
         .unwrap();
     std::fs::write(ws.join("agents").join("main.lock"), child.id().to_string()).unwrap();
 
-    // cwd is outside any workspace; the dir/ws/slug address (as `a ls` prints it)
+    // cwd is outside any workspace; the ws/slug address (as `a ls` prints it)
     // plus -p is enough to locate the agent.
     cli.cwd = Some(cli.root.clone());
     cli.cmd()
-        .args(["agent", "close", "main/tb-1/main", "-p", "proj"])
+        .args(["agent", "close", "tb-1/main", "-p", "proj"])
         .assert()
         .success()
         .stdout(contains("Closed agent main"));
@@ -1282,7 +1127,7 @@ fn status_workspace_shows_sections() {
 
     // Bare `mustr` (no command) renders the workspace overview.
     cli.cmd().assert().success().stdout(
-        contains("proj / main / tb-1")
+        contains("proj / tb-1")
             .and(contains("Fix it"))
             .and(contains("artifacts"))
             .and(contains("plan.md")),
@@ -1318,10 +1163,10 @@ fn project_default_resolves_outside_any_project() {
 
     // A project-scoped command now falls back to the default.
     cli.cmd()
-        .args(["dir", "ls"])
+        .args(["w", "ls"])
         .assert()
         .success()
-        .stdout(contains("dirs · webapp"));
+        .stdout(contains("workspaces · webapp"));
 }
 
 #[test]
@@ -1388,10 +1233,10 @@ fn cwd_project_beats_default() {
     // Inside beta, the cwd wins over the default (alpha).
     cli.cwd = Some(cli.root.join("projects").join("beta"));
     cli.cmd()
-        .args(["dir", "ls"])
+        .args(["w", "ls"])
         .assert()
         .success()
-        .stdout(contains("dirs · beta"));
+        .stdout(contains("workspaces · beta"));
 }
 
 #[test]
@@ -1402,7 +1247,7 @@ fn no_default_outside_project_errors() {
         .assert()
         .success();
     cli.cmd()
-        .args(["dir", "ls"])
+        .args(["w", "ls"])
         .assert()
         .failure()
         .stderr(contains("not inside a project"));
@@ -1675,7 +1520,7 @@ fn agent_open_gui_leaves_a_request_for_the_app() {
     };
     open(&["-t", "codex", "-m", "do it"])
         .success()
-        .stdout(contains("codex 'main' in proj/main/tb-1 will open"));
+        .stdout(contains("codex 'main' in proj/tb-1 will open"));
     let agents = cli.root.join("projects/proj/main/tb-1/agents");
     let record = std::fs::read_to_string(agents.join("main.toml")).unwrap();
     assert!(record.contains("kind = \"codex\""), "{record}");

@@ -19,9 +19,8 @@ struct Agent: Codable, Equatable {
 }
 
 struct Workspace: Codable, Equatable {
-    /// Survives renames and moves.
+    /// Survives renames.
     let id: String
-    let dir: String
     let slug: String
     let description: String?
     let path: String
@@ -41,7 +40,7 @@ struct Project: Codable, Equatable {
 
     /// What to call a workspace of this project, from the project down.
     func path(to ws: Workspace) -> [String] {
-        only != nil ? [slug] : [slug, ws.dir == "main" ? ws.slug : ws.dir + "/" + ws.slug]
+        only != nil ? [slug] : [slug, ws.slug]
     }
 }
 
@@ -169,6 +168,6 @@ final class Mustr {
 extension Workspace {
     /// The address every workspace request takes.
     func target(in project: String) -> [String: Any] {
-        ["project": project, "dir": dir, "workspace": slug]
+        ["project": project, "workspace": slug]
     }
 }

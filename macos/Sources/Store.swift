@@ -79,7 +79,7 @@ final class SnapshotStore {
     }
 
     /// Agents write constantly inside `src/` and `docs/`; none of it shows in the
-    /// sidebar. Paths are directories: <project>/<dir>/<workspace>/<folder>/…
+    /// sidebar. Paths are directories: <project>/main/<workspace>/<folder>/…
     private func matters(_ path: String) -> Bool {
         let rest = path.dropFirst(projectsPath.count).split(separator: "/")
         return rest.count < 4 || rest[3] == "agents"

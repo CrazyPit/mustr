@@ -13,7 +13,6 @@ use mustr::activity::{self, Activity};
 use mustr::agent::{self, AgentKind, process_alive};
 use mustr::config::{Config, ProjectConfig};
 use mustr::context::{self, Context};
-use mustr::dir;
 use mustr::mount;
 use mustr::project;
 use mustr::render::humanize_age;
@@ -22,7 +21,7 @@ use mustr::slug::slugify;
 use mustr::source;
 use mustr::status::{self, GlobalStatus, ProjectStatus, Status, WorkspaceStatus};
 use mustr::store::Store;
-use mustr::workspace::{self, Removal, Workspace};
+use mustr::workspace::{self, Workspace};
 
 #[derive(Parser)]
 #[command(
@@ -45,15 +44,6 @@ enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Manage a project's dirs
-    #[command(alias = "d")]
-    Dir {
-        /// Project slug to act on (defaults to the selected project)
-        #[arg(short = 'p', long, global = true)]
-        project: Option<String>,
-        #[command(subcommand)]
-        command: DirCommand,
-    },
     /// Manage workspaces
     #[command(alias = "w")]
     Workspace {
@@ -65,8 +55,8 @@ enum Command {
     },
     /// Print a workspace's path, for `cd "$(mustr path tb-123)"`
     Path {
-        /// Address `[dir/]slug`
-        address: String,
+        /// Workspace slug
+        slug: String,
         /// Project slug (defaults to the selected project)
         #[arg(short = 'p', long)]
         project: Option<String>,
@@ -99,7 +89,7 @@ enum Command {
         /// Project slug; bare `-p` (no value) means the cwd project
         #[arg(short = 'p', long, num_args = 0..=1, global = true)]
         project: Option<Option<String>>,
-        /// Workspace address `[dir/]slug` (defaults to the cwd workspace)
+        /// Workspace slug (defaults to the cwd workspace)
         #[arg(short = 'w', long, global = true)]
         workspace: Option<String>,
         #[command(subcommand)]
@@ -112,7 +102,7 @@ enum AgentCommand {
     /// Open an agent (resumes its session, or starts a fresh one)
     #[command(alias = "o")]
     Open {
-        /// Agent address `[[dir/]ws/]slug` — pass to run more than one (default: main)
+        /// Agent address `[ws/]slug` — pass to run more than one (default: main)
         address: Option<String>,
         /// Agent kind for a new agent (default: the project's, else claude)
         #[arg(
@@ -149,7 +139,7 @@ enum AgentCommand {
     /// Terminate a running agent
     #[command(alias = "stop")]
     Close {
-        /// Agent address `[[dir/]ws/]slug`
+        /// Agent address `[ws/]slug`
         address: String,
         /// Send SIGKILL instead of SIGTERM
         #[arg(short = 'f', long)]
@@ -158,7 +148,7 @@ enum AgentCommand {
     /// Remove an agent record (its session transcript is untouched)
     #[command(alias = "remove")]
     Rm {
-        /// Agent address `[[dir/]ws/]slug`
+        /// Agent address `[ws/]slug`
         address: String,
         /// Stop it if it runs, and skip the confirmation prompt
         #[arg(
@@ -172,7 +162,7 @@ enum AgentCommand {
     /// Rename an agent
     #[command(alias = "mv")]
     Rename {
-        /// Current address `[[dir/]ws/]slug`
+        /// Current address `[ws/]slug`
         address: String,
         /// New slug
         new_slug: String,
@@ -259,25 +249,25 @@ enum SourceCommand {
 
 #[derive(Subcommand)]
 enum WorkspaceCommand {
-    /// Create a workspace at [dir/]slug (dir defaults to main)
+    /// Create a workspace
     #[command(alias = "new", visible_alias = "a")]
     Add {
-        /// Address `[dir/]slug`
-        address: String,
+        /// Slug (spaces and punctuation are normalized)
+        slug: String,
         /// Optional description
         #[arg(short = 'd', long)]
         description: Option<String>,
     },
     /// Print a workspace's full path, for `cd "$(mustr w path slug)"`
     Path {
-        /// Address `[dir/]slug`
-        address: String,
+        /// Workspace slug
+        slug: String,
     },
     /// Remove a workspace (soft-delete to trash; --permanent to delete)
     #[command(alias = "remove")]
     Rm {
-        /// Address `[dir/]slug` (default: the cwd workspace)
-        address: Option<String>,
+        /// Workspace slug (default: the cwd workspace)
+        slug: Option<String>,
         /// Delete permanently instead of moving to trash
         #[arg(long)]
         permanent: bool,
@@ -290,8 +280,10 @@ enum WorkspaceCommand {
         )]
         force: bool,
     },
-    /// Permanently empty the trash dir
+    /// Permanently delete what is in the trash
     Purge {
+        /// Only this one, as `w ls --all` shows it
+        slug: Option<String>,
         /// Skip the confirmation prompt
         #[arg(
             short = 'f',
@@ -304,7 +296,7 @@ enum WorkspaceCommand {
     /// Manage the sources materialized in this workspace's src/
     #[command(alias = "src")]
     Source {
-        /// Workspace address `[dir/]slug` (defaults to the cwd workspace)
+        /// Workspace slug (defaults to the cwd workspace)
         #[arg(short = 'w', long, global = true)]
         workspace: Option<String>,
         #[command(subcommand)]
@@ -312,27 +304,23 @@ enum WorkspaceCommand {
     },
     /// Rename a workspace and/or set its description
     Rename {
-        /// Address `[dir/]slug`
-        address: String,
+        /// Workspace slug
+        slug: String,
         /// New slug (optional)
         new_slug: Option<String>,
         /// New description (optional)
         #[arg(short = 'd', long)]
         description: Option<String>,
     },
-    /// Move a workspace to another dir
-    Mv {
-        /// Address `[dir/]slug`
-        address: String,
-        /// Target dir
-        target_dir: String,
+    /// Bring a workspace back from the trash
+    Restore {
+        /// Slug in the trash, as `w ls --all` shows it
+        slug: String,
     },
-    /// List workspaces (all dirs, or one dir if given)
+    /// List workspaces
     #[command(alias = "ls")]
     List {
-        /// Limit to a single dir
-        dir: Option<String>,
-        /// Include the trash dir
+        /// Include the trash
         #[arg(long, visible_alias = "trash")]
         all: bool,
     },
@@ -340,45 +328,10 @@ enum WorkspaceCommand {
     Grep {
         /// Query string
         query: String,
-        /// Include the trash dir
+        /// Include the trash
         #[arg(long, visible_alias = "trash")]
         all: bool,
     },
-}
-
-#[derive(Subcommand)]
-enum DirCommand {
-    /// Create a new dir
-    #[command(alias = "new", visible_alias = "a")]
-    Add {
-        /// Dir slug (spaces and punctuation are normalized)
-        slug: String,
-    },
-    /// Remove a dir by slug
-    #[command(alias = "remove")]
-    Rm {
-        /// Slug of the dir to remove
-        slug: String,
-        /// Skip the confirmation prompt
-        #[arg(
-            short = 'f',
-            long = "force",
-            visible_alias = "yes",
-            visible_short_alias = 'y'
-        )]
-        force: bool,
-    },
-    /// Rename a dir (renames its folder)
-    #[command(alias = "mv")]
-    Rename {
-        /// Current slug
-        slug: String,
-        /// New slug (spaces and punctuation are normalized)
-        new_slug: String,
-    },
-    /// List dirs
-    #[command(alias = "ls")]
-    List,
 }
 
 #[derive(Subcommand)]
@@ -473,12 +426,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Status => print_status(&store, &ctx),
         Command::Setup => unreachable!("handled above"),
         Command::Project { command } => run_project(&store, &ctx, command),
-        Command::Dir { project, command } => run_dir(&store, &ctx, project, command),
         Command::Workspace { project, command } => run_workspace(&store, &ctx, project, command),
-        Command::Path { address, project } => {
+        Command::Path { slug, project } => {
             let project = resolve_project(&store, &ctx, project)?;
-            let (dir, slug) = workspace::parse_address(&address);
-            let path = workspace::path(&store, &project, &dir, &slug)?;
+            let path = workspace::path(&store, &project, &workspace_slug(&slug)?)?;
             println!("{}", path.display());
             Ok(())
         }
@@ -541,10 +492,10 @@ fn run_agent(
         AgentCommand::List { active } => {
             // `-p` (even bare) forces project-wide; otherwise scope to the cwd/-w
             // workspace when there is one, else fall back to the whole project.
-            let scope = if p_given {
-                None
-            } else {
-                resolve_workspace(ctx, &project, workspace).ok()
+            let scope = match workspace {
+                _ if p_given => None,
+                Some(slug) => Some(workspace_slug(&slug)?),
+                None => current_workspace(ctx, &project).map(str::to_string),
             };
             print_agents(store, &project, scope, active)?;
         }
@@ -558,7 +509,7 @@ fn run_agent(
         } => {
             // Default address is the `main` agent in the cwd/-w workspace.
             let address = address.unwrap_or_else(|| "main".to_string());
-            let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
+            let (ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
             // Kind only matters when creating a new agent; an existing record
             // keeps its own kind. Default chain: --type → project → global → claude.
             let kind_name = match kind {
@@ -572,15 +523,15 @@ fn run_agent(
                 format!("unknown agent type '{kind_name}' (claude, codex, cursor)")
             })?;
             if gui {
-                return open_in_gui(store, &project, &dir, &ws, kind, &slug, prompt.as_deref());
+                return open_in_gui(store, &project, &ws, kind, &slug, prompt.as_deref());
             }
-            let agent = agent::resolve(store, &project, &dir, &ws, kind, &slug)?;
-            open_agent(store, &project, &dir, &ws, &agent, prompt.as_deref(), track)?;
+            let agent = agent::resolve(store, &project, &ws, kind, &slug)?;
+            open_agent(store, &project, &ws, &agent, prompt.as_deref(), track)?;
         }
         AgentCommand::Mark { state } => mark_activity(&state)?,
         AgentCommand::Close { address, force } => {
-            let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
-            match agent::close(store, &project, &dir, &ws, &slug, process_alive, |pid| {
+            let (ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
+            match agent::close(store, &project, &ws, &slug, process_alive, |pid| {
                 kill_pid(pid, force)
             }) {
                 Some(pid) => println!("Closed agent {slug} (pid {pid})"),
@@ -588,19 +539,19 @@ fn run_agent(
             }
         }
         AgentCommand::Rm { address, force } => {
-            let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
-            let pid = agent::running(store, &project, &dir, &ws, &slug, process_alive);
+            let (ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
+            let pid = agent::running(store, &project, &ws, &slug, process_alive);
             stop_or_refuse(pid.map(|pid| (slug.clone(), pid)), force)?;
             if !force && !confirm_removal(&format!("agent '{slug}' in {ws}"))? {
                 println!("Aborted.");
                 return Ok(());
             }
-            agent::remove(store, &project, &dir, &ws, &slug)?;
+            agent::remove(store, &project, &ws, &slug)?;
             println!("Removed agent {slug}");
         }
         AgentCommand::Rename { address, new_slug } => {
-            let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
-            let a = agent::rename(store, &project, &dir, &ws, &slug, &new_slug)?;
+            let (ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
+            let a = agent::rename(store, &project, &ws, &slug, &new_slug)?;
             println!("Renamed agent {slug} → {}", a.slug);
         }
     }
@@ -611,17 +562,16 @@ fn run_agent(
 fn open_in_gui(
     store: &Store,
     project: &str,
-    dir: &str,
     ws: &str,
     kind: AgentKind,
     slug: &str,
     prompt: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
-    if let Some(pid) = agent::running(store, project, dir, ws, slug, process_alive) {
+    if let Some(pid) = agent::running(store, project, ws, slug, process_alive) {
         return Err(format!("agent '{slug}' is already running (pid {pid})").into());
     }
-    let agent = agent::request_start(store, project, dir, ws, kind, slug, prompt)?;
-    let what = format!("{} '{slug}' in {project}/{dir}/{ws}", agent.kind.as_str());
+    let agent = agent::request_start(store, project, ws, kind, slug, prompt)?;
+    let what = format!("{} '{slug}' in {project}/{ws}", agent.kind.as_str());
     if wake_app() {
         println!("Opening {what} in the mustr app");
     } else {
@@ -721,14 +671,13 @@ fn kill_pid(pid: u32, force: bool) {
 fn open_agent(
     store: &Store,
     project: &str,
-    dir: &str,
     ws: &str,
     agent: &agent::Agent,
     prompt: Option<&str>,
     track: bool,
 ) -> Result<(), Box<dyn Error>> {
     let slug = &agent.slug;
-    if let Some(pid) = agent::running(store, project, dir, ws, slug, process_alive) {
+    if let Some(pid) = agent::running(store, project, ws, slug, process_alive) {
         return Err(format!(
             "{} '{slug}' is already running (pid {pid})",
             agent.kind.as_str()
@@ -736,9 +685,9 @@ fn open_agent(
         .into());
     }
     let exe = find_program(agent.kind)?;
-    let cwd = store.workspace_path(project, dir, ws);
+    let cwd = store.workspace_path(project, ws);
     let codex_session = |since: &str| {
-        let others: Vec<String> = agent::list(store, project, dir, ws)?
+        let others: Vec<String> = agent::list(store, project, ws)?
             .into_iter()
             .filter(|a| a.id != agent.id)
             .filter_map(|a| a.session_id)
@@ -773,11 +722,11 @@ fn open_agent(
     if let Some(id) = &session_id
         && agent.session_id.as_deref() != Some(id.as_str())
     {
-        agent::set_session_id(store, project, dir, ws, slug, id)?;
+        agent::set_session_id(store, project, ws, slug, id)?;
     }
 
     let (program, mut args) = agent::command(agent.kind, resume, session_id.as_deref(), prompt);
-    activity::clear(store, project, dir, ws, &agent.id);
+    activity::clear(store, project, ws, &agent.id);
     if track && agent.kind == AgentKind::Claude {
         // Before the positional prompt, which must stay last.
         let mustr = std::env::current_exe()?;
@@ -800,19 +749,17 @@ fn open_agent(
         .current_dir(&cwd)
         .env(
             activity::STATE_ENV,
-            store.agent_state_path(project, dir, ws, &agent.id),
+            store.agent_state_path(project, ws, &agent.id),
         )
         .spawn()
         .map_err(|e| format!("failed to start {program}: {e}"))?;
-    agent::write_lock(store, project, dir, ws, slug, child.id())?;
+    agent::write_lock(store, project, ws, slug, child.id())?;
     let status = child.wait();
     // It may have been renamed, or removed, while it ran.
-    let now = agent::find(store, project, dir, ws, &agent.id)
-        .ok()
-        .flatten();
+    let now = agent::find(store, project, ws, &agent.id).ok().flatten();
     let slug = now.as_ref().map_or(slug, |a| &a.slug);
-    agent::clear_lock(store, project, dir, ws, slug);
-    activity::clear(store, project, dir, ws, &agent.id);
+    agent::clear_lock(store, project, ws, slug);
+    activity::clear(store, project, ws, &agent.id);
     let status = status.map_err(|e| format!("{program} exited abnormally: {e}"))?;
 
     // Codex mints its own id; capture it for next time.
@@ -821,7 +768,7 @@ fn open_agent(
         && now.is_some()
         && let Some(id) = codex_session(&agent.created_at)?
     {
-        agent::set_session_id(store, project, dir, ws, slug, &id)?;
+        agent::set_session_id(store, project, ws, slug, &id)?;
     }
     // A GUI closes the terminal on success, so a failure must not look like one.
     if track && !status.success() {
@@ -896,29 +843,28 @@ fn cursor_create_chat(
     }
 }
 
-/// Lists agents as `dir/ws/slug` rows. `scope` of `Some((dir, ws))` limits to one
-/// workspace; `None` spans the whole project. `active` keeps only running ones.
+/// Lists agents as `ws/slug` rows. `scope` limits to one workspace; `None` spans the whole project. `active` keeps only running ones.
 fn print_agents(
     store: &Store,
     project: &str,
-    scope: Option<(String, String)>,
+    scope: Option<String>,
     active: bool,
 ) -> Result<(), Box<dyn Error>> {
     let source = match &scope {
-        Some((dir, ws)) => agent::list(store, project, dir, ws)?
+        Some(ws) => agent::list(store, project, ws)?
             .into_iter()
-            .map(|a| (dir.clone(), ws.clone(), a))
+            .map(|a| (ws.clone(), a))
             .collect(),
         None => agent::list_in_project(store, project)?,
     };
 
     let mut rows = Vec::new();
-    for (dir, ws, a) in source {
-        let pid = agent::running(store, project, &dir, &ws, &a.slug, process_alive);
+    for (ws, a) in source {
+        let pid = agent::running(store, project, &ws, &a.slug, process_alive);
         if active && pid.is_none() {
             continue;
         }
-        let name = format!("{dir}/{ws}/{}", a.slug);
+        let name = format!("{ws}/{}", a.slug);
         let status = match pid {
             Some(pid) => format!("running (pid {pid})"),
             None => "idle".to_string(),
@@ -929,7 +875,7 @@ fn print_agents(
 
     println!();
     let where_ = match &scope {
-        Some((dir, ws)) => format!("{project}/{dir}/{ws}"),
+        Some(ws) => format!("{project}/{ws}"),
         None => project.to_string(),
     };
     let scope = if active {
@@ -1049,7 +995,7 @@ fn status_dot(running: bool) -> String {
 }
 
 fn render_workspace(w: WorkspaceStatus) {
-    status_header(&format!("{} / {} / {}", w.project, w.dir, w.slug));
+    status_header(&format!("{} / {}", w.project, w.slug));
     if let Some(desc) = &w.description {
         println!();
         println!("  {desc}");
@@ -1102,39 +1048,20 @@ fn render_project(p: ProjectStatus) {
     status_header(&p.project);
     println!();
 
-    let width = p
-        .dirs
+    let width = "workspaces".len();
+    let sw = p.workspaces.iter().map(|w| w.slug.len()).max().unwrap_or(0);
+    let lines: Vec<String> = p
+        .workspaces
         .iter()
-        .map(|d| d.dir.len())
-        .chain([6, 5]) // "agents", "trash"
-        .max()
-        .unwrap_or(0);
-
-    for group in &p.dirs {
-        let sw = group
-            .workspaces
-            .iter()
-            .map(|w| w.slug.len())
-            .max()
-            .unwrap_or(0);
-        let lines: Vec<String> = if group.workspaces.is_empty() {
-            vec![dim("(empty)")]
-        } else {
-            group
-                .workspaces
-                .iter()
-                .map(|w| {
-                    let slug = bold(&format!("{:<sw$}", w.slug));
-                    match &w.description {
-                        Some(d) => format!("{slug}  {}", dim(d)),
-                        None => slug,
-                    }
-                })
-                .collect()
-        };
-        rail(&group.dir, width, &lines);
-    }
-
+        .map(|w| {
+            let slug = bold(&format!("{:<sw$}", w.slug));
+            match &w.description {
+                Some(d) => format!("{slug}  {}", dim(d)),
+                None => slug,
+            }
+        })
+        .collect();
+    rail("workspaces", width, &lines);
     rail(
         "agents",
         width,
@@ -1264,121 +1191,90 @@ fn run_workspace(
 ) -> Result<(), Box<dyn Error>> {
     let project = resolve_project(store, ctx, project)?;
     match command {
-        WorkspaceCommand::Add {
-            address,
-            description,
-        } => {
-            let (dir, slug) = workspace::parse_address(&address);
-            let ws = workspace::add(store, &project, &dir, &slug, description)?;
-            eprintln!("Created workspace {}/{} in {project}", ws.dir, ws.slug);
-            println!(
-                "{}",
-                store.workspace_path(&project, &ws.dir, &ws.slug).display()
-            );
+        WorkspaceCommand::Add { slug, description } => {
+            let ws = workspace::add(store, &project, &workspace_slug(&slug)?, description)?;
+            eprintln!("Created workspace {} in {project}", ws.slug);
+            println!("{}", store.workspace_path(&project, &ws.slug).display());
         }
-        WorkspaceCommand::Path { address } => {
-            let (dir, slug) = workspace::parse_address(&address);
-            let path = workspace::path(store, &project, &dir, &slug)?;
+        WorkspaceCommand::Path { slug } => {
+            let path = workspace::path(store, &project, &workspace_slug(&slug)?)?;
             println!("{}", path.display());
         }
         WorkspaceCommand::Rm {
-            address,
+            slug,
             permanent,
             force,
         } => {
-            let (dir, slug) = match address {
-                Some(addr) => workspace::parse_address(&addr),
+            let slug = match slug {
+                Some(slug) => workspace_slug(&slug)?,
                 // Bare `w rm` targets the workspace the cwd is inside.
-                None => {
-                    if ctx.project.as_deref() == Some(project.as_str())
-                        && let (Some(dir), Some(ws)) = (&ctx.dir, &ctx.workspace)
-                    {
-                        (dir.clone(), ws.clone())
-                    } else {
-                        return Err("not inside a workspace — pass [dir/]slug".into());
-                    }
-                }
+                None => current_workspace(ctx, &project)
+                    .ok_or("not inside a workspace — pass its slug")?
+                    .to_string(),
             };
-            let permanent = permanent || dir == "trash";
-            if permanent
-                && !force
-                && !confirm_removal(&format!("workspace '{dir}/{slug}' permanently"))?
+            if permanent && !force && !confirm_removal(&format!("workspace '{slug}' permanently"))?
             {
                 println!("Aborted.");
                 return Ok(());
             }
-            // Without a workspace there is nothing to stop, and `remove` says so.
-            let running = agent::running_in(store, &project, &dir, &slug, process_alive);
+            // Without a workspace there is nothing to stop, and the removal says so.
+            let running = agent::running_in(store, &project, &slug, process_alive);
             stop_or_refuse(running.unwrap_or_default(), force)?;
-            match workspace::remove(store, &project, &dir, &slug, permanent)? {
-                Removal::Deleted => println!("Deleted workspace {dir}/{slug}"),
-                Removal::Trashed { slug: final_slug } if final_slug == slug => {
-                    println!("Moved {dir}/{slug} to trash");
-                }
-                Removal::Trashed { slug: final_slug } => {
-                    println!("Moved {dir}/{slug} to trash as {final_slug} (name was taken)");
-                }
+            if permanent {
+                workspace::delete(store, &project, &slug)?;
+                println!("Deleted workspace {slug}");
+            } else {
+                let name = workspace::trash(store, &project, &slug)?;
+                println!("Moved {slug} to trash{}", renamed_note(&slug, &name));
             }
         }
-        WorkspaceCommand::Purge { force } => {
-            if !force && !confirm_removal("all workspaces in trash")? {
+        WorkspaceCommand::Restore { slug } => {
+            let slug = workspace_slug(&slug)?;
+            let name = workspace::restore(store, &project, &slug)?;
+            println!("Restored {slug}{}", renamed_note(&slug, &name));
+        }
+        WorkspaceCommand::Purge { slug, force } => {
+            let slug = slug.map(|s| workspace_slug(&s)).transpose()?;
+            let what = match &slug {
+                Some(slug) => format!("workspace '{slug}' in the trash permanently"),
+                None => "all workspaces in trash".to_string(),
+            };
+            if !force && !confirm_removal(&what)? {
                 println!("Aborted.");
                 return Ok(());
             }
-            let n = workspace::purge(store, &project)?;
+            let n = workspace::purge(store, &project, slug.as_deref())?;
             println!("Purged {n} workspace{}", if n == 1 { "" } else { "s" });
         }
         WorkspaceCommand::Rename {
-            address,
+            slug,
             new_slug,
             description,
         } => {
             if new_slug.is_none() && description.is_none() {
                 return Err("nothing to change — pass a new slug and/or --description".into());
             }
-            let (dir, slug) = workspace::parse_address(&address);
             let ws = workspace::rename(
                 store,
                 &project,
-                &dir,
-                &slug,
+                &workspace_slug(&slug)?,
                 new_slug.as_deref(),
                 description.as_deref(),
             )?;
-            println!("Updated {dir}/{}", ws.slug);
+            println!("Updated {}", ws.slug);
         }
-        WorkspaceCommand::Mv {
-            address,
-            target_dir,
-        } => {
-            let (dir, slug) = workspace::parse_address(&address);
-            let final_slug = workspace::move_to_dir(store, &project, &dir, &slug, &target_dir)?;
-            let target = slugify(&target_dir);
-            if final_slug == slug {
-                println!("Moved {dir}/{slug} to {target}");
-            } else {
-                println!("Moved {dir}/{slug} to {target}/{final_slug} (name was taken)");
+        WorkspaceCommand::List { all } => {
+            let mut workspaces = workspace::list(store, &project)?;
+            if all {
+                workspaces.extend(workspace::list_trash(store, &project)?);
             }
-        }
-        WorkspaceCommand::List { dir, all } => {
-            let workspaces = workspace::list(store, &project, dir.as_deref(), all)?;
-            let scope = match &dir {
-                Some(d) => format!("{project}/{d}"),
-                None => project.clone(),
-            };
-            print_workspaces(
-                &scope,
-                &workspaces,
-                dir.is_none(),
-                current_workspace(ctx, &project),
-            );
+            print_workspaces(&project, &workspaces, current_workspace(ctx, &project));
         }
         WorkspaceCommand::Grep { query, all } => {
             let workspaces = workspace::grep(store, &project, &query, all)?;
             print_workspaces(
                 &format!("{project} · grep: {query}"),
                 &workspaces,
-                true,
                 current_workspace(ctx, &project),
             );
         }
@@ -1390,8 +1286,8 @@ fn run_workspace(
 }
 
 /// The on-disk path of a materialized source in a workspace's `src/`.
-fn mount_path(store: &Store, project: &str, dir: &str, ws: &str, slug: &str) -> PathBuf {
-    store.workspace_src_dir(project, dir, ws).join(slug)
+fn mount_path(store: &Store, project: &str, ws: &str, slug: &str) -> PathBuf {
+    store.workspace_src_dir(project, ws).join(slug)
 }
 
 fn run_ws_source(
@@ -1401,37 +1297,24 @@ fn run_ws_source(
     workspace: Option<String>,
     command: WsSourceCommand,
 ) -> Result<(), Box<dyn Error>> {
-    let (dir, ws) = resolve_workspace(ctx, project, workspace)?;
+    let ws = resolve_workspace(ctx, project, workspace)?;
     let project = project.to_string();
     match command {
         WsSourceCommand::Add { target, all } => {
             if all {
-                let added = mount::add_all(store, &project, &dir, &ws)?;
+                let added = mount::add_all(store, &project, &ws)?;
                 eprintln!(
                     "Linked {} source{}",
                     added.len(),
                     if added.len() == 1 { "" } else { "s" }
                 );
                 for m in &added {
-                    println!(
-                        "{}",
-                        mount_path(store, &project, &dir, &ws, &m.slug).display()
-                    );
+                    println!("{}", mount_path(store, &project, &ws, &m.slug).display());
                 }
             } else if let Some(target) = target {
-                let m = mount::add(
-                    store,
-                    &project,
-                    &dir,
-                    &ws,
-                    &target,
-                    mount::Materialize::Link,
-                )?;
+                let m = mount::add(store, &project, &ws, &target, mount::Materialize::Link)?;
                 eprintln!("Linked {}", m.slug);
-                println!(
-                    "{}",
-                    mount_path(store, &project, &dir, &ws, &m.slug).display()
-                );
+                println!("{}", mount_path(store, &project, &ws, &m.slug).display());
             } else {
                 return Err("pass a source slug/path or --all".into());
             }
@@ -1445,84 +1328,86 @@ fn run_ws_source(
                 branch,
                 base: base_branch,
             };
-            let m = mount::add(store, &project, &dir, &ws, &target, mode)?;
+            let m = mount::add(store, &project, &ws, &target, mode)?;
             if let mount::MountKind::Worktree { branch } = &m.kind {
                 eprintln!("Added worktree {} on {branch}", m.slug);
             }
-            println!(
-                "{}",
-                mount_path(store, &project, &dir, &ws, &m.slug).display()
-            );
+            println!("{}", mount_path(store, &project, &ws, &m.slug).display());
         }
         WsSourceCommand::CreateWorktree { slug, branch } => {
-            let m =
-                mount::convert_to_worktree(store, &project, &dir, &ws, &slug, branch.as_deref())?;
+            let m = mount::convert_to_worktree(store, &project, &ws, &slug, branch.as_deref())?;
             if let mount::MountKind::Worktree { branch } = &m.kind {
                 eprintln!("Converted {} to a worktree on {branch}", m.slug);
             }
-            println!(
-                "{}",
-                mount_path(store, &project, &dir, &ws, &m.slug).display()
-            );
+            println!("{}", mount_path(store, &project, &ws, &m.slug).display());
         }
-        WsSourceCommand::List => print_mounts(store, &project, &dir, &ws)?,
+        WsSourceCommand::List => print_mounts(store, &project, &ws)?,
         WsSourceCommand::Rm { slug, force } => {
             if !force && !confirm_removal(&format!("source '{slug}' from {ws}"))? {
                 println!("Aborted.");
                 return Ok(());
             }
-            mount::remove(store, &project, &dir, &ws, &slug, force)?;
+            mount::remove(store, &project, &ws, &slug, force)?;
             println!("Removed source {slug} from {ws}");
         }
     }
     Ok(())
 }
 
-/// Resolves (project, dir, workspace) for a `w src` command: `-w` address or the
-/// cwd workspace; `-p` or cwd project.
+/// The workspace a command names. They used to be in dirs, so a `/` gets an error
+/// rather than a workspace with a name nobody meant.
+fn workspace_slug(input: &str) -> Result<String, Box<dyn Error>> {
+    if input.contains('/') {
+        return Err(format!("'{input}' is not a workspace name: there is no '/' in them").into());
+    }
+    Ok(slugify(input))
+}
+
+/// Tells that a workspace could not keep its name on the way.
+fn renamed_note(slug: &str, name: &str) -> String {
+    if name == slug {
+        String::new()
+    } else {
+        format!(" as {name} (name was taken)")
+    }
+}
+
+/// Resolves the workspace to act on: `-w`, else the one the cwd is in.
 fn resolve_workspace(
     ctx: &Context,
     project: &str,
     workspace: Option<String>,
-) -> Result<(String, String), Box<dyn Error>> {
-    if let Some(addr) = workspace {
-        return Ok(workspace::parse_address(&addr));
+) -> Result<String, Box<dyn Error>> {
+    match workspace {
+        Some(slug) => workspace_slug(&slug),
+        None => Ok(current_workspace(ctx, project)
+            .ok_or("not inside a workspace — pass --workspace <slug>")?
+            .to_string()),
     }
-    if ctx.project.as_deref() == Some(project)
-        && let (Some(dir), Some(ws)) = (&ctx.dir, &ctx.workspace)
-    {
-        return Ok((dir.clone(), ws.clone()));
-    }
-    Err("not inside a workspace — pass --workspace [dir/]slug".into())
 }
 
-/// Resolves an agent target from address `[[dir/]ws/]slug`: a workspace prefix in
-/// the address wins (so a row from `a ls` pastes back), else `-w`/cwd. Returns
-/// (dir, workspace, agent-slug).
+/// Resolves an agent target from address `[ws/]slug`: a workspace in the address
+/// wins (so a row from `a ls` pastes back), else `-w`/cwd. Returns
+/// (workspace, agent-slug).
 fn resolve_agent(
     ctx: &Context,
     project: &str,
     workspace: Option<String>,
     address: &str,
-) -> Result<(String, String, String), Box<dyn Error>> {
-    let (ws_prefix, slug) = agent::parse_target(address);
-    let (dir, ws) = match ws_prefix {
-        Some(prefix) => workspace::parse_address(prefix),
+) -> Result<(String, String), Box<dyn Error>> {
+    let (ws, slug) = agent::parse_target(address);
+    let ws = match ws {
+        Some(ws) => workspace_slug(ws)?,
         None => resolve_workspace(ctx, project, workspace)?,
     };
-    Ok((dir, ws, slug.to_string()))
+    Ok((ws, slug.to_string()))
 }
 
-fn print_mounts(
-    store: &Store,
-    project: &str,
-    dir: &str,
-    workspace: &str,
-) -> Result<(), Box<dyn Error>> {
-    let mounts = mount::list(store, project, dir, workspace)?;
+fn print_mounts(store: &Store, project: &str, workspace: &str) -> Result<(), Box<dyn Error>> {
+    let mounts = mount::list(store, project, workspace)?;
 
     println!();
-    let header = format!("sources · {project}/{dir}/{workspace}");
+    let header = format!("sources · {project}/{workspace}");
     println!(
         "  {}",
         header.if_supports_color(Stream::Stdout, |t| t.dimmed())
@@ -1567,45 +1452,11 @@ fn print_mounts(
     Ok(())
 }
 
-/// The (dir, slug) of the workspace the cwd is in, if it is in `project`.
-fn current_workspace(ctx: &Context, project: &str) -> Option<(String, String)> {
-    if ctx.project.as_deref() != Some(project) {
-        return None;
-    }
-    match (&ctx.dir, &ctx.workspace) {
-        (Some(dir), Some(slug)) => Some((dir.clone(), slug.clone())),
-        _ => None,
-    }
-}
-
-fn run_dir(
-    store: &Store,
-    ctx: &Context,
-    project: Option<String>,
-    command: DirCommand,
-) -> Result<(), Box<dyn Error>> {
-    let project = resolve_project(store, ctx, project)?;
-    match command {
-        DirCommand::Add { slug } => {
-            let created = dir::add(store, &project, &slug)?;
-            eprintln!("Created dir {} in {project}", created.slug);
-            println!("{}", store.dir_path(&project, &created.slug).display());
-        }
-        DirCommand::Rm { slug, force } => {
-            if !force && !confirm_removal(&format!("dir '{slug}' in '{project}'"))? {
-                println!("Aborted.");
-                return Ok(());
-            }
-            dir::remove(store, &project, &slug)?;
-            println!("Removed dir {slug} from {project}");
-        }
-        DirCommand::Rename { slug, new_slug } => {
-            let renamed = dir::rename(store, &project, &slug, &new_slug)?;
-            println!("Renamed {slug} → {} in {project}", renamed.slug);
-        }
-        DirCommand::List => print_dirs(store, &project)?,
-    }
-    Ok(())
+/// The workspace the cwd is in, if it is in `project`.
+fn current_workspace<'a>(ctx: &'a Context, project: &str) -> Option<&'a str> {
+    ctx.workspace
+        .as_deref()
+        .filter(|_| ctx.project.as_deref() == Some(project))
 }
 
 fn run_project(
@@ -1735,52 +1586,7 @@ fn print_list(store: &Store, ctx: &Context) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn print_dirs(store: &Store, project: &str) -> Result<(), Box<dyn Error>> {
-    let dirs = dir::list(store, project)?;
-    let slug_width = dirs
-        .iter()
-        .map(|d| d.slug.chars().count())
-        .max()
-        .unwrap_or(0);
-    let now = OffsetDateTime::now_utc();
-
-    println!();
-    let header = format!("dirs · {project}");
-    println!(
-        "  {}",
-        header.if_supports_color(Stream::Stdout, |t| t.dimmed())
-    );
-    println!();
-
-    for d in &dirs {
-        let slug = format!("{:<width$}", d.slug, width = slug_width);
-        let age = age_label(&d.created_at, now);
-        println!(
-            "  {}  {}",
-            slug.if_supports_color(Stream::Stdout, |t| t.bold()),
-            age.if_supports_color(Stream::Stdout, |t| t.dimmed()),
-        );
-    }
-
-    println!();
-    let count = format!(
-        "{} dir{}",
-        dirs.len(),
-        if dirs.len() == 1 { "" } else { "s" }
-    );
-    println!(
-        "  {}",
-        count.if_supports_color(Stream::Stdout, |t| t.dimmed())
-    );
-    Ok(())
-}
-
-fn print_workspaces(
-    scope: &str,
-    workspaces: &[Workspace],
-    show_prefix: bool,
-    current: Option<(String, String)>,
-) {
+fn print_workspaces(scope: &str, workspaces: &[Workspace], current: Option<&str>) {
     println!();
     let header = format!("workspaces · {scope}");
     println!(
@@ -1796,16 +1602,9 @@ fn print_workspaces(
     }
 
     let now = OffsetDateTime::now_utc();
-    let name_of = |w: &Workspace| {
-        if show_prefix {
-            format!("{}/{}", w.dir, w.slug)
-        } else {
-            w.slug.clone()
-        }
-    };
     let name_width = workspaces
         .iter()
-        .map(|w| name_of(w).chars().count())
+        .map(|w| w.slug.chars().count())
         .max()
         .unwrap_or(0);
     let desc_width = workspaces
@@ -1815,16 +1614,20 @@ fn print_workspaces(
         .unwrap_or(0);
 
     for w in workspaces {
-        let is_current = current.as_ref() == Some(&(w.dir.clone(), w.slug.clone()));
+        let is_current = !w.trashed && current == Some(w.slug.as_str());
         let marker = if is_current { "★" } else { " " };
-        let name = format!("{:<name_width$}", name_of(w));
+        let name = format!("{:<name_width$}", w.slug);
         let desc = format!("{:<desc_width$}", w.description.as_deref().unwrap_or(""));
+        let mut age = age_label(&w.created_at, now);
+        if w.trashed {
+            age.push_str(" · in trash");
+        }
         println!(
             "  {} {}  {}  {}",
             marker.if_supports_color(Stream::Stdout, |t| t.yellow()),
             name.if_supports_color(Stream::Stdout, |t| t.bold()),
             desc,
-            age_label(&w.created_at, now).if_supports_color(Stream::Stdout, |t| t.dimmed()),
+            age.if_supports_color(Stream::Stdout, |t| t.dimmed()),
         );
     }
 

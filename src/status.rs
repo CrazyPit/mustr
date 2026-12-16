@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use crate::context::Context;
 use crate::error::Result;
 use crate::store::Store;
-use crate::{agent, dir, mount, project, workspace};
+use crate::{agent, mount, project, workspace};
 
 /// The overview, scoped to wherever the cwd is.
 pub enum Status {
     /// Outside any project: every project with rollup counts.
     Global(GlobalStatus),
-    /// Inside a project but not a workspace: its dirs and workspaces.
+    /// Inside a project but not a workspace: its workspaces.
     Project(ProjectStatus),
     /// Inside a workspace: its sources, agents, and artifacts.
     Workspace(WorkspaceStatus),
@@ -31,17 +31,11 @@ pub struct ProjectStat {
 
 pub struct ProjectStatus {
     pub project: String,
-    /// Non-trash dirs, each with its workspaces.
-    pub dirs: Vec<DirGroup>,
+    pub workspaces: Vec<WsRow>,
     /// Trash is summarized by count only.
     pub trash: usize,
     pub agents_total: usize,
     pub agents_running: usize,
-}
-
-pub struct DirGroup {
-    pub dir: String,
-    pub workspaces: Vec<WsRow>,
 }
 
 pub struct WsRow {
@@ -51,7 +45,6 @@ pub struct WsRow {
 
 pub struct WorkspaceStatus {
     pub project: String,
-    pub dir: String,
     pub slug: String,
     pub description: Option<String>,
     pub sources: Vec<SourceRow>,
@@ -76,11 +69,11 @@ pub struct AgentRow {
 /// Builds the overview for `ctx`. `is_alive` decides whether a locked pid is a
 /// live process (injected so the build stays testable).
 pub fn build(store: &Store, ctx: &Context, is_alive: impl Fn(u32) -> bool) -> Result<Status> {
-    match (&ctx.project, &ctx.dir, &ctx.workspace) {
-        (Some(project), Some(dir), Some(slug)) => {
-            build_workspace(store, project, dir, slug, &is_alive).map(Status::Workspace)
+    match (&ctx.project, &ctx.workspace) {
+        (Some(project), Some(slug)) => {
+            build_workspace(store, project, slug, &is_alive).map(Status::Workspace)
         }
-        (Some(project), _, _) => build_project(store, project, &is_alive).map(Status::Project),
+        (Some(project), None) => build_project(store, project, &is_alive).map(Status::Project),
         _ => build_global(store, &is_alive).map(Status::Global),
     }
 }
@@ -88,7 +81,7 @@ pub fn build(store: &Store, ctx: &Context, is_alive: impl Fn(u32) -> bool) -> Re
 fn build_global(store: &Store, is_alive: &impl Fn(u32) -> bool) -> Result<GlobalStatus> {
     let mut projects = Vec::new();
     for p in project::list(store)? {
-        let workspaces = workspace::list(store, &p.slug, None, false)?.len();
+        let workspaces = workspace::list(store, &p.slug)?.len();
         let agents = agent::list_in_project(store, &p.slug)?;
         let running = count_running(store, &p.slug, &agents, is_alive);
         projects.push(ProjectStat {
@@ -106,31 +99,19 @@ fn build_project(
     project: &str,
     is_alive: &impl Fn(u32) -> bool,
 ) -> Result<ProjectStatus> {
-    let mut dirs = Vec::new();
-    let mut trash = 0;
-    for d in dir::list(store, project)? {
-        if d.slug == "trash" {
-            trash = workspace::list(store, project, Some("trash"), false)?.len();
-            continue;
-        }
-        let workspaces = workspace::list(store, project, Some(&d.slug), false)?
-            .into_iter()
-            .map(|w| WsRow {
-                slug: w.slug,
-                description: w.description,
-            })
-            .collect();
-        dirs.push(DirGroup {
-            dir: d.slug,
-            workspaces,
-        });
-    }
+    let workspaces = workspace::list(store, project)?
+        .into_iter()
+        .map(|w| WsRow {
+            slug: w.slug,
+            description: w.description,
+        })
+        .collect();
     let agents = agent::list_in_project(store, project)?;
     let agents_running = count_running(store, project, &agents, is_alive);
     Ok(ProjectStatus {
         project: project.to_string(),
-        dirs,
-        trash,
+        workspaces,
+        trash: workspace::list_trash(store, project)?.len(),
         agents_total: agents.len(),
         agents_running,
     })
@@ -139,16 +120,15 @@ fn build_project(
 fn build_workspace(
     store: &Store,
     project: &str,
-    dir: &str,
     slug: &str,
     is_alive: &impl Fn(u32) -> bool,
 ) -> Result<WorkspaceStatus> {
-    let description = workspace::list(store, project, Some(dir), false)?
+    let description = workspace::list(store, project)?
         .into_iter()
         .find(|w| w.slug == slug)
         .and_then(|w| w.description);
 
-    let sources = mount::list(store, project, dir, slug)?
+    let sources = mount::list(store, project, slug)?
         .into_iter()
         .map(|m| match m.kind {
             mount::MountKind::Worktree { branch } => SourceRow {
@@ -164,16 +144,16 @@ fn build_workspace(
         })
         .collect();
 
-    let agents = agent::list(store, project, dir, slug)?
+    let agents = agent::list(store, project, slug)?
         .into_iter()
         .map(|a| AgentRow {
-            running: agent::running(store, project, dir, slug, &a.slug, is_alive),
+            running: agent::running(store, project, slug, &a.slug, is_alive),
             slug: a.slug,
             kind: a.kind.as_str(),
         })
         .collect();
 
-    let path = store.workspace_path(project, dir, slug);
+    let path = store.workspace_path(project, slug);
     let mut artifacts = Vec::new();
     if let Ok(entries) = std::fs::read_dir(path.join("docs")) {
         for entry in entries.flatten() {
@@ -186,7 +166,6 @@ fn build_workspace(
 
     Ok(WorkspaceStatus {
         project: project.to_string(),
-        dir: dir.to_string(),
         slug: slug.to_string(),
         description,
         sources,
@@ -199,12 +178,12 @@ fn build_workspace(
 fn count_running(
     store: &Store,
     project: &str,
-    agents: &[(String, String, agent::Agent)],
+    agents: &[(String, agent::Agent)],
     is_alive: &impl Fn(u32) -> bool,
 ) -> usize {
     agents
         .iter()
-        .filter(|(dir, ws, a)| agent::running(store, project, dir, ws, &a.slug, is_alive).is_some())
+        .filter(|(ws, a)| agent::running(store, project, ws, &a.slug, is_alive).is_some())
         .count()
 }
 
@@ -224,8 +203,8 @@ mod tests {
     fn global_lists_projects_with_counts() {
         let (_t, s) = store();
         project::add(&s, "alpha").unwrap();
-        workspace::add(&s, "alpha", "main", "ws1", None).unwrap();
-        agent::resolve(&s, "alpha", "main", "ws1", AgentKind::Claude, "main").unwrap();
+        workspace::add(&s, "alpha", "ws1", None).unwrap();
+        agent::resolve(&s, "alpha", "ws1", AgentKind::Claude, "main").unwrap();
         project::add(&s, "beta").unwrap();
 
         match build(&s, &Context::default(), |_| false).unwrap() {
@@ -241,25 +220,22 @@ mod tests {
     }
 
     #[test]
-    fn project_groups_dirs_and_counts_trash() {
+    fn project_lists_workspaces_and_counts_trash() {
         let (_t, s) = store();
         project::add(&s, "alpha").unwrap();
-        workspace::add(&s, "alpha", "main", "ws1", Some("desc".into())).unwrap();
-        workspace::add(&s, "alpha", "main", "ws2", None).unwrap();
-        workspace::remove(&s, "alpha", "main", "ws2", false).unwrap(); // -> trash
+        workspace::add(&s, "alpha", "ws1", Some("desc".into())).unwrap();
+        workspace::add(&s, "alpha", "ws2", None).unwrap();
+        workspace::trash(&s, "alpha", "ws2").unwrap(); // -> trash
 
         let ctx = Context {
             project: Some("alpha".into()),
-            dir: None,
             workspace: None,
         };
         match build(&s, &ctx, |_| false).unwrap() {
             Status::Project(p) => {
                 assert_eq!(p.trash, 1);
-                let main = p.dirs.iter().find(|d| d.dir == "main").unwrap();
-                assert!(main.workspaces.iter().any(|w| w.slug == "ws1"));
-                assert!(!main.workspaces.iter().any(|w| w.slug == "ws2"));
-                assert!(!p.dirs.iter().any(|d| d.dir == "trash"));
+                let slugs: Vec<_> = p.workspaces.iter().map(|w| w.slug.as_str()).collect();
+                assert_eq!(slugs, ["ws1"]);
             }
             _ => panic!("expected project"),
         }
@@ -269,14 +245,13 @@ mod tests {
     fn workspace_collects_sources_agents_artifacts() {
         let (_t, s) = store();
         project::add(&s, "alpha").unwrap();
-        workspace::add(&s, "alpha", "main", "ws1", Some("fix".into())).unwrap();
-        agent::resolve(&s, "alpha", "main", "ws1", AgentKind::Codex, "cdx").unwrap();
-        let docs = s.workspace_path("alpha", "main", "ws1").join("docs");
+        workspace::add(&s, "alpha", "ws1", Some("fix".into())).unwrap();
+        agent::resolve(&s, "alpha", "ws1", AgentKind::Codex, "cdx").unwrap();
+        let docs = s.workspace_path("alpha", "ws1").join("docs");
         std::fs::write(docs.join("design.md"), "x").unwrap();
 
         let ctx = Context {
             project: Some("alpha".into()),
-            dir: Some("main".into()),
             workspace: Some("ws1".into()),
         };
         match build(&s, &ctx, |_| false).unwrap() {

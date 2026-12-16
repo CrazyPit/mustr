@@ -14,7 +14,7 @@ so you can run many agents across many tasks without losing the thread.
 </div>
 
 ```text
-  mustr · webapp / main / login-bug
+  mustr · webapp / login-bug
   ────────────────────────────────────────────
   Fix login redirect after timeout
 
@@ -62,7 +62,7 @@ mustr                        # see where you are
 
 > [!TIP]
 > Make sure `~/bin` is on your `PATH`. Most subcommands have short aliases:
-> `p` project · `d` dir · `w` workspace · `src` source · `a` agent.
+> `p` project · `w` workspace · `src` source · `a` agent.
 
 ---
 
@@ -101,7 +101,7 @@ Added source shared -> /Users/you/notes
 
 ```console
 $ mustr w add login-bug -d "Fix login redirect after timeout"
-Created workspace main/login-bug in webapp        # (this line is on stderr)
+Created workspace login-bug in webapp             # (this line is on stderr)
 /Users/you/.mustr/projects/webapp/main/login-bug  # the path, on stdout
 
 $ cd "$(mustr w add login-bug)"   # so creates are cd-able: path on stdout, message on stderr
@@ -156,7 +156,7 @@ and refuses to open one that's already running.
 $ mustr
 ```
 ```text
-  mustr · webapp / main / login-bug
+  mustr · webapp / login-bug
   ────────────────────────────────────────────
   Fix login redirect after timeout
 
@@ -179,13 +179,13 @@ Closed agent review (pid 4220)
 
 > [!TIP]
 > `a ls` shows the *cwd workspace*; `-p` widens it to the whole project. You can
-> address any agent by the path the list prints: `mustr a close main/login-bug/review`.
+> address any agent by the path the list prints: `mustr a close login-bug/review`.
 
 ### 8 · Wrap up
 
 ```console
 $ mustr w rm login-bug            # -> trash (reversible)
-Moved main/login-bug to trash
+Moved login-bug to trash
 
 $ mustr w purge -y                # empty the trash for good
 Purged 1 workspace
@@ -196,18 +196,16 @@ Purged 1 workspace
 ## 🧱 The model
 
 ```text
-project            webapp
-└─ dir             main · pinned · trash · …your own
-   └─ workspace    login-bug                one per task
-      ├─ src/      worktrees + symlinks  ◄── materialized from sources
-      ├─ docs/     artifacts
-      └─ agents/   claude · codex · cursor
+project         webapp
+└─ workspace    login-bug                one per task
+   ├─ src/      worktrees + symlinks  ◄── materialized from sources
+   ├─ docs/     artifacts
+   └─ agents/   claude · codex · cursor
 ```
 
 - **project** — top-level container (`~/.mustr/projects/<project>/`).
-- **dir** — a folder/category inside a project. `main`, `pinned`, and `trash`
-  always exist; add your own.
-- **workspace** — one task. Addressed as `[dir/]slug` (dir defaults to `main`).
+- **workspace** — one task, in the project's `main/` folder. Removed ones wait in
+  `trash/` next to it.
 - **source** — an external repo/dir registered on the project.
 - **mount** — a source materialized into a workspace's `src/` (worktree or symlink).
 - **agent** — a named coding-agent session living in a workspace.
@@ -227,9 +225,9 @@ then the default project.
 | Override | Meaning |
 |---|---|
 | `-p, --project <slug>` | Act on another project (`a`: bare `-p` = the cwd project) |
-| `-w, --workspace [dir/]slug` | Act on another workspace |
+| `-w, --workspace <slug>` | Act on another workspace |
 | `mustr project default <slug>` | Set the fallback project for when you're outside any project |
-| `mustr path [dir/]slug` | Print a workspace path, e.g. `cd "$(mustr path login-bug)"` |
+| `mustr path <slug>` | Print a workspace path, e.g. `cd "$(mustr path login-bug)"` |
 
 Listings mark the current project/workspace with `★`.
 
@@ -257,19 +255,6 @@ exactly one workspace outside the trash.
 </details>
 
 <details>
-<summary><b>dir</b> — folders inside a project (alias <code>d</code>)</summary>
-
-```bash
-mustr dir list
-mustr dir add notes
-mustr dir rename notes archive
-mustr dir rm archive --yes
-mustr dir add deploy -p webapp     # target a project other than the cwd one
-```
-`main`, `pinned`, and `trash` are reserved and always present.
-</details>
-
-<details>
 <summary><b>source</b> — register external repos & dirs (alias <code>src</code>)</summary>
 
 ```bash
@@ -286,15 +271,15 @@ mustr src rm backend                # entry only; the real repo/dir is untouched
 ```bash
 mustr w add dark-mode -d "Add dark theme toggle"   # alias: w a; prints the new path
 mustr w path dark-mode              # print a workspace's full path (no creation)
-mustr w ls                          # pinned, then newest dirs, then main; trash hidden
+mustr w ls                          # trash hidden
 mustr w ls --all                    # include trash
-mustr w ls main                     # one dir, unprefixed
 mustr w grep login                  # search slug + description
-mustr w mv dark-mode pinned         # move to another dir
 mustr w rename dark-mode dark-theme # rename slug
 mustr w rename dark-mode -d "..."   # set description
 mustr w rm dark-mode                # -> trash (reversible)
-mustr w rm trash/dark-mode -y       # permanent
+mustr w restore dark-mode           # and back
+mustr w rm dark-mode --permanent    # bypass the trash
+mustr w purge dark-mode -y          # delete one from the trash
 mustr w purge -y                    # empty trash
 ```
 
@@ -322,18 +307,18 @@ mustr w src rm backend -f                # -f force-removes a dirty worktree
 mustr a o                   # open the default agent `main` (o = open)
 mustr a o review            # a second agent in the same workspace
 mustr a o x -t codex        # set kind for a new agent (-t/--type)
-mustr a ls                  # agents in the cwd workspace (dir/ws/slug + status)
+mustr a ls                  # agents in the cwd workspace (ws/slug + status)
 mustr a ls -p               # widen to every agent in the project
 mustr a ls -a               # only running agents (--active)
 mustr a close review        # terminate a running agent (SIGTERM; -f = SIGKILL)
-mustr a close main/login-bug/review   # address any agent by its `a ls` path
+mustr a close login-bug/review   # address any agent by its `a ls` path
 mustr a mv main review      # rename
 mustr a rm review -f        # remove the record, stopping the agent if it runs
 ```
 
 Kinds: `claude`, `codex`, `cursor`. A new agent's kind defaults to the project's
 `default_agent`, then the global one, else `claude`; an existing agent keeps its
-own kind. An agent address is `[[dir/]ws/]slug` — a bare slug uses the cwd (or
+own kind. An agent address is `[ws/]slug` — a bare slug uses the cwd (or
 `-w`) workspace, a prefixed one targets any workspace in the project.
 </details>
 

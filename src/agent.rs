@@ -70,13 +70,12 @@ pub struct Agent {
 pub fn resolve(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     kind: AgentKind,
     slug: &str,
 ) -> Result<Agent> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let path = store.agent_manifest_path(project, dir, workspace, slug);
+    ensure_workspace(store, project, workspace)?;
+    let path = store.agent_manifest_path(project, workspace, slug);
     if path.is_file() {
         return read_record(&path, slug);
     }
@@ -109,21 +108,20 @@ pub struct StartRequest {
 pub fn request_start(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     kind: AgentKind,
     slug: &str,
     prompt: Option<&str>,
 ) -> Result<Agent> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let path = store.agent_manifest_path(project, dir, workspace, slug);
+    ensure_workspace(store, project, workspace)?;
+    let path = store.agent_manifest_path(project, workspace, slug);
     let existing = path.is_file();
     let agent = if existing {
         read_record(&path, slug)?
     } else {
         new_record(kind, slug)
     };
-    let request = store.agent_start_path(project, dir, workspace, &agent.id);
+    let request = store.agent_start_path(project, workspace, &agent.id);
     let raw = toml::to_string_pretty(&StartRequest {
         prompt: prompt.map(str::to_string),
     })
@@ -141,21 +139,18 @@ pub fn request_start(
 }
 
 /// Whether the agent waits for the GUI to open it.
-pub fn start_requested(store: &Store, project: &str, dir: &str, workspace: &str, id: &str) -> bool {
-    store
-        .agent_start_path(project, dir, workspace, id)
-        .is_file()
+pub fn start_requested(store: &Store, project: &str, workspace: &str, id: &str) -> bool {
+    store.agent_start_path(project, workspace, id).is_file()
 }
 
 /// Takes the request to open the agent, if there is one. Only one taker gets it.
 pub fn take_start(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     id: &str,
 ) -> Result<Option<StartRequest>> {
-    let path = store.agent_start_path(project, dir, workspace, id);
+    let path = store.agent_start_path(project, workspace, id);
     let mine = path.with_extension(format!("start.{}.taken", std::process::id()));
     match std::fs::rename(&path, &mine) {
         Ok(()) => {}
@@ -172,21 +167,20 @@ pub fn take_start(
 pub fn set_session_id(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     session_id: &str,
 ) -> Result<()> {
-    let path = store.agent_manifest_path(project, dir, workspace, slug);
+    let path = store.agent_manifest_path(project, workspace, slug);
     let mut agent = read_record(&path, slug)?;
     agent.session_id = Some(session_id.to_string());
     write_record(&path, &agent)
 }
 
 /// Lists a workspace's agents in the user's order; see [`reorder`].
-pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<Vec<Agent>> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let agents_dir = store.workspace_path(project, dir, workspace).join("agents");
+pub fn list(store: &Store, project: &str, workspace: &str) -> Result<Vec<Agent>> {
+    ensure_workspace(store, project, workspace)?;
+    let agents_dir = store.workspace_path(project, workspace).join("agents");
     let entries = match std::fs::read_dir(&agents_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -211,27 +205,15 @@ pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<
 }
 
 /// Finds an agent by its id, which survives renames.
-pub fn find(
-    store: &Store,
-    project: &str,
-    dir: &str,
-    workspace: &str,
-    id: &str,
-) -> Result<Option<Agent>> {
-    let agents = list(store, project, dir, workspace)?;
+pub fn find(store: &Store, project: &str, workspace: &str, id: &str) -> Result<Option<Agent>> {
+    let agents = list(store, project, workspace)?;
     Ok(agents.into_iter().find(|a| a.id == id))
 }
 
 /// Arranges a workspace's agents: `slugs` come first, in this order, and any
 /// agent it leaves out keeps its place behind them.
-pub fn reorder(
-    store: &Store,
-    project: &str,
-    dir: &str,
-    workspace: &str,
-    slugs: &[String],
-) -> Result<()> {
-    let mut agents = list(store, project, dir, workspace)?;
+pub fn reorder(store: &Store, project: &str, workspace: &str, slugs: &[String]) -> Result<()> {
+    let mut agents = list(store, project, workspace)?;
     for slug in slugs {
         if !agents.iter().any(|a| &a.slug == slug) {
             return Err(Error::NotFound {
@@ -245,7 +227,7 @@ pub fn reorder(
     for (i, mut a) in (0u32..).zip(agents) {
         if a.order != Some(i) {
             a.order = Some(i);
-            let path = store.agent_manifest_path(project, dir, workspace, &a.slug);
+            let path = store.agent_manifest_path(project, workspace, &a.slug);
             write_record(&path, &a)?;
         }
     }
@@ -253,9 +235,9 @@ pub fn reorder(
 }
 
 /// Removes an agent record. Its session transcript is untouched.
-pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &str) -> Result<()> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let path = store.agent_manifest_path(project, dir, workspace, slug);
+pub fn remove(store: &Store, project: &str, workspace: &str, slug: &str) -> Result<()> {
+    ensure_workspace(store, project, workspace)?;
+    let path = store.agent_manifest_path(project, workspace, slug);
     if !path.is_file() {
         return Err(Error::NotFound {
             kind: "agent",
@@ -264,10 +246,10 @@ pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &s
     }
     let id = read_record(&path, slug).map(|a| a.id);
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
-    let _ = std::fs::remove_file(store.agent_lock_path(project, dir, workspace, slug));
+    let _ = std::fs::remove_file(store.agent_lock_path(project, workspace, slug));
     if let Ok(id) = id {
-        crate::activity::clear(store, project, dir, workspace, &id);
-        let _ = std::fs::remove_file(store.agent_start_path(project, dir, workspace, &id));
+        crate::activity::clear(store, project, workspace, &id);
+        let _ = std::fs::remove_file(store.agent_start_path(project, workspace, &id));
     }
     Ok(())
 }
@@ -276,35 +258,33 @@ pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &s
 pub fn running_in(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     is_alive: impl Fn(u32) -> bool,
 ) -> Result<Vec<(String, u32)>> {
-    let agents = list(store, project, dir, workspace)?;
+    let agents = list(store, project, workspace)?;
     Ok(agents
         .into_iter()
         .filter_map(|a| {
-            let pid = running(store, project, dir, workspace, &a.slug, &is_alive)?;
+            let pid = running(store, project, workspace, &a.slug, &is_alive)?;
             Some((a.slug, pid))
         })
         .collect())
 }
 
 /// Every agent across a project's workspaces (trash excluded), as
-/// `(dir, workspace, agent)`, ordered by workspace, then as in [`list`].
-pub fn list_in_project(store: &Store, project: &str) -> Result<Vec<(String, String, Agent)>> {
+/// `(workspace, agent)`, ordered by workspace, then as in [`list`].
+pub fn list_in_project(store: &Store, project: &str) -> Result<Vec<(String, Agent)>> {
     let mut out = Vec::new();
-    for ws in crate::workspace::list(store, project, None, false)? {
-        for a in list(store, project, &ws.dir, &ws.slug)? {
-            out.push((ws.dir.clone(), ws.slug.clone(), a));
+    for ws in crate::workspace::list(store, project)? {
+        for a in list(store, project, &ws.slug)? {
+            out.push((ws.slug.clone(), a));
         }
     }
     Ok(out)
 }
 
-/// Splits an agent address `[[dir/]ws/]slug` into its workspace prefix (the
-/// `[dir/]ws` part, if present) and the agent slug. Lets a list row like
-/// `dir/ws/slug` be pasted straight back into `close`/`rm`/`rename`/`open`.
+/// Splits an agent address `[ws/]slug` into its workspace, if present, and the
+/// agent slug. Lets a list row like `ws/slug` be pasted straight back into `close`/`rm`/`rename`/`open`.
 pub fn parse_target(addr: &str) -> (Option<&str>, &str) {
     match addr.rsplit_once('/') {
         Some((ws, slug)) => (Some(ws), slug),
@@ -317,15 +297,14 @@ pub fn parse_target(addr: &str) -> (Option<&str>, &str) {
 pub fn close(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     is_alive: impl Fn(u32) -> bool,
     kill: impl Fn(u32),
 ) -> Option<u32> {
-    let pid = running(store, project, dir, workspace, slug, is_alive)?;
+    let pid = running(store, project, workspace, slug, is_alive)?;
     kill(pid);
-    clear_lock(store, project, dir, workspace, slug);
+    clear_lock(store, project, workspace, slug);
     Some(pid)
 }
 
@@ -334,13 +313,12 @@ pub fn close(
 pub fn rename(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     new: &str,
 ) -> Result<Agent> {
-    ensure_workspace(store, project, dir, workspace)?;
-    let path = store.agent_manifest_path(project, dir, workspace, slug);
+    ensure_workspace(store, project, workspace)?;
+    let path = store.agent_manifest_path(project, workspace, slug);
     if !path.is_file() {
         return Err(Error::NotFound {
             kind: "agent",
@@ -356,7 +334,7 @@ pub fn rename(
     if new_slug == slug {
         return read_record(&path, slug);
     }
-    let new_path = store.agent_manifest_path(project, dir, workspace, &new_slug);
+    let new_path = store.agent_manifest_path(project, workspace, &new_slug);
     if new_path.is_file() {
         return Err(Error::AlreadyExists {
             kind: "agent",
@@ -365,8 +343,8 @@ pub fn rename(
     }
     // The lock goes first, so the new name never looks free while the agent runs.
     // Whatever lock lies at the new name has no record, so it is a leftover.
-    let lock = store.agent_lock_path(project, dir, workspace, slug);
-    let new_lock = store.agent_lock_path(project, dir, workspace, &new_slug);
+    let lock = store.agent_lock_path(project, workspace, slug);
+    let new_lock = store.agent_lock_path(project, workspace, &new_slug);
     match std::fs::rename(&lock, &new_lock) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -492,20 +470,19 @@ pub fn terminate(pid: u32, patience: Duration) -> bool {
 pub fn write_lock(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     pid: u32,
 ) -> Result<()> {
     atomic_write(
-        &store.agent_lock_path(project, dir, workspace, slug),
+        &store.agent_lock_path(project, workspace, slug),
         &pid.to_string(),
     )
 }
 
 /// Clears the run lock (idempotent).
-pub fn clear_lock(store: &Store, project: &str, dir: &str, workspace: &str, slug: &str) {
-    let _ = std::fs::remove_file(store.agent_lock_path(project, dir, workspace, slug));
+pub fn clear_lock(store: &Store, project: &str, workspace: &str, slug: &str) {
+    let _ = std::fs::remove_file(store.agent_lock_path(project, workspace, slug));
 }
 
 /// The live pid holding the agent, if any. A lock whose pid is dead (or
@@ -513,12 +490,11 @@ pub fn clear_lock(store: &Store, project: &str, dir: &str, workspace: &str, slug
 pub fn running(
     store: &Store,
     project: &str,
-    dir: &str,
     workspace: &str,
     slug: &str,
     is_alive: impl Fn(u32) -> bool,
 ) -> Option<u32> {
-    let path = store.agent_lock_path(project, dir, workspace, slug);
+    let path = store.agent_lock_path(project, workspace, slug);
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return None;
     };
@@ -640,11 +616,8 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<(OffsetDateTime, PathBuf)>) -> Result
     Ok(())
 }
 
-fn ensure_workspace(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<()> {
-    if store
-        .workspace_manifest_path(project, dir, workspace)
-        .is_file()
-    {
+fn ensure_workspace(store: &Store, project: &str, workspace: &str) -> Result<()> {
+    if store.workspace_manifest_path(project, workspace).is_file() {
         Ok(())
     } else {
         Err(Error::NotFound {
@@ -681,7 +654,7 @@ mod tests {
         let store = Store::new(tmp.path());
         store.ensure().unwrap();
         crate::project::add(&store, "proj").unwrap();
-        crate::workspace::add(&store, "proj", "main", "ws", None).unwrap();
+        crate::workspace::add(&store, "proj", "ws", None).unwrap();
         (tmp, store)
     }
 
@@ -730,18 +703,18 @@ mod tests {
     fn a_start_request_is_taken_once_and_survives_a_rename() {
         let (_tmp, store) = setup();
         let ask = |slug: &str, prompt| {
-            request_start(&store, "proj", "main", "ws", AgentKind::Codex, slug, prompt).unwrap()
+            request_start(&store, "proj", "ws", AgentKind::Codex, slug, prompt).unwrap()
         };
-        let take = |id: &str| take_start(&store, "proj", "main", "ws", id).unwrap();
-        let asked = |id: &str| start_requested(&store, "proj", "main", "ws", id);
+        let take = |id: &str| take_start(&store, "proj", "ws", id).unwrap();
+        let asked = |id: &str| start_requested(&store, "proj", "ws", id);
 
         let a = ask("main", Some("fix \"it\"\nnow"));
         assert_eq!(
-            list(&store, "proj", "main", "ws").unwrap(),
+            list(&store, "proj", "ws").unwrap(),
             std::slice::from_ref(&a)
         );
         assert!(asked(&a.id));
-        rename(&store, "proj", "main", "ws", "main", "review").unwrap();
+        rename(&store, "proj", "ws", "main", "review").unwrap();
         let prompt = take(&a.id).unwrap().prompt;
         assert_eq!(prompt.as_deref(), Some("fix \"it\"\nnow"));
         assert!(!asked(&a.id));
@@ -753,7 +726,7 @@ mod tests {
         assert_eq!(take(&a.id), Some(StartRequest { prompt: None }));
 
         ask("review", None);
-        remove(&store, "proj", "main", "ws", "review").unwrap();
+        remove(&store, "proj", "ws", "review").unwrap();
         assert!(!asked(&a.id), "nothing is left to start");
     }
 
@@ -761,11 +734,11 @@ mod tests {
     fn running_in_lists_only_live_agents() {
         let (_tmp, store) = setup();
         for slug in ["a", "b", "c"] {
-            resolve(&store, "proj", "main", "ws", AgentKind::Claude, slug).unwrap();
+            resolve(&store, "proj", "ws", AgentKind::Claude, slug).unwrap();
         }
-        write_lock(&store, "proj", "main", "ws", "a", 1).unwrap();
-        write_lock(&store, "proj", "main", "ws", "c", 3).unwrap();
-        let live = running_in(&store, "proj", "main", "ws", |pid| pid == 3).unwrap();
+        write_lock(&store, "proj", "ws", "a", 1).unwrap();
+        write_lock(&store, "proj", "ws", "c", 3).unwrap();
+        let live = running_in(&store, "proj", "ws", |pid| pid == 3).unwrap();
         assert_eq!(live, [("c".to_string(), 3)]);
     }
 
@@ -867,12 +840,12 @@ mod tests {
     #[test]
     fn resolve_creates_record_without_session_id() {
         let (_tmp, store) = setup();
-        let a = resolve(&store, "proj", "main", "ws", AgentKind::Codex, "main").unwrap();
+        let a = resolve(&store, "proj", "ws", AgentKind::Codex, "main").unwrap();
         assert_eq!(a.kind, AgentKind::Codex);
         assert_eq!(a.session_id, None);
 
-        set_session_id(&store, "proj", "main", "ws", "main", "sid").unwrap();
-        let b = resolve(&store, "proj", "main", "ws", AgentKind::Codex, "main").unwrap();
+        set_session_id(&store, "proj", "ws", "main", "sid").unwrap();
+        let b = resolve(&store, "proj", "ws", AgentKind::Codex, "main").unwrap();
         assert_eq!(b.session_id.as_deref(), Some("sid"));
     }
 
@@ -889,32 +862,19 @@ mod tests {
     #[test]
     fn running_reflects_lock_and_liveness() {
         let (_tmp, store) = setup();
-        assert_eq!(
-            running(&store, "proj", "main", "ws", "main", |_| true),
-            None
-        );
+        assert_eq!(running(&store, "proj", "ws", "main", |_| true), None);
 
-        write_lock(&store, "proj", "main", "ws", "main", 4242).unwrap();
+        write_lock(&store, "proj", "ws", "main", 4242).unwrap();
         assert_eq!(
-            running(&store, "proj", "main", "ws", "main", |p| p == 4242),
+            running(&store, "proj", "ws", "main", |p| p == 4242),
             Some(4242)
         );
         // Dead pid -> stale -> removed -> not running.
-        assert_eq!(
-            running(&store, "proj", "main", "ws", "main", |_| false),
-            None
-        );
-        assert!(
-            !store
-                .agent_lock_path("proj", "main", "ws", "main")
-                .is_file()
-        );
+        assert_eq!(running(&store, "proj", "ws", "main", |_| false), None);
+        assert!(!store.agent_lock_path("proj", "ws", "main").is_file());
 
-        clear_lock(&store, "proj", "main", "ws", "main");
-        assert_eq!(
-            running(&store, "proj", "main", "ws", "main", |_| true),
-            None
-        );
+        clear_lock(&store, "proj", "ws", "main");
+        assert_eq!(running(&store, "proj", "ws", "main", |_| true), None);
     }
 
     #[test]
@@ -976,17 +936,17 @@ mod tests {
     }
 
     fn slugs(store: &Store) -> Vec<String> {
-        let agents = list(store, "proj", "main", "ws").unwrap();
+        let agents = list(store, "proj", "ws").unwrap();
         agents.into_iter().map(|a| a.slug).collect()
     }
 
     #[test]
     fn agents_keep_the_order_they_were_given() {
         let (_tmp, store) = setup();
-        let add = |slug| resolve(&store, "proj", "main", "ws", AgentKind::Claude, slug).unwrap();
+        let add = |slug| resolve(&store, "proj", "ws", AgentKind::Claude, slug).unwrap();
         let arrange = |order: &[&str]| {
             let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
-            reorder(&store, "proj", "main", "ws", &order)
+            reorder(&store, "proj", "ws", &order)
         };
         for slug in ["main", "b", "a"] {
             add(slug);
@@ -997,7 +957,7 @@ mod tests {
         assert_eq!(slugs(&store), ["a", "main", "b"]);
         add("0-new");
         assert_eq!(slugs(&store), ["a", "main", "b", "0-new"]);
-        rename(&store, "proj", "main", "ws", "main", "z").unwrap();
+        rename(&store, "proj", "ws", "main", "z").unwrap();
         assert_eq!(slugs(&store), ["a", "z", "b", "0-new"]);
 
         // Agents it does not mention stay behind, in their old order.
@@ -1010,43 +970,43 @@ mod tests {
     #[test]
     fn renaming_a_running_agent_keeps_it_running() {
         let (_tmp, store) = setup();
-        let a = resolve(&store, "proj", "main", "ws", AgentKind::Claude, "a").unwrap();
+        let a = resolve(&store, "proj", "ws", AgentKind::Claude, "a").unwrap();
         let alive = |pid| pid == 42;
-        let pid = |slug| running(&store, "proj", "main", "ws", slug, alive);
-        write_lock(&store, "proj", "main", "ws", "a", 42).unwrap();
+        let pid = |slug| running(&store, "proj", "ws", slug, alive);
+        write_lock(&store, "proj", "ws", "a", 42).unwrap();
 
-        rename(&store, "proj", "main", "ws", "a", "b").unwrap();
+        rename(&store, "proj", "ws", "a", "b").unwrap();
         assert_eq!((pid("a"), pid("b")), (None, Some(42)));
-        let found = find(&store, "proj", "main", "ws", &a.id).unwrap();
+        let found = find(&store, "proj", "ws", &a.id).unwrap();
         assert_eq!(found.unwrap().slug, "b");
 
         // A leftover lock at the new name does not make a stopped agent run.
-        clear_lock(&store, "proj", "main", "ws", "b");
-        write_lock(&store, "proj", "main", "ws", "c", 42).unwrap();
-        rename(&store, "proj", "main", "ws", "b", "c").unwrap();
+        clear_lock(&store, "proj", "ws", "b");
+        write_lock(&store, "proj", "ws", "c", 42).unwrap();
+        rename(&store, "proj", "ws", "b", "c").unwrap();
         assert_eq!(pid("c"), None);
     }
 
     #[test]
     fn list_remove_rename() {
         let (_tmp, store) = setup();
-        resolve(&store, "proj", "main", "ws", AgentKind::Claude, "main").unwrap();
-        resolve(&store, "proj", "main", "ws", AgentKind::Codex, "review").unwrap();
+        resolve(&store, "proj", "ws", AgentKind::Claude, "main").unwrap();
+        resolve(&store, "proj", "ws", AgentKind::Codex, "review").unwrap();
 
-        let slugs: Vec<_> = list(&store, "proj", "main", "ws")
+        let slugs: Vec<_> = list(&store, "proj", "ws")
             .unwrap()
             .into_iter()
             .map(|a| a.slug)
             .collect();
         assert_eq!(slugs, vec!["main", "review"]);
 
-        let renamed = rename(&store, "proj", "main", "ws", "review", "audit").unwrap();
+        let renamed = rename(&store, "proj", "ws", "review", "audit").unwrap();
         assert_eq!(renamed.slug, "audit");
         assert_eq!(renamed.kind, AgentKind::Codex);
 
-        remove(&store, "proj", "main", "ws", "main").unwrap();
+        remove(&store, "proj", "ws", "main").unwrap();
         assert!(matches!(
-            remove(&store, "proj", "main", "ws", "main"),
+            remove(&store, "proj", "ws", "main"),
             Err(Error::NotFound { kind: "agent", .. })
         ));
     }
@@ -1055,72 +1015,48 @@ mod tests {
     fn parse_target_splits_optional_workspace_prefix() {
         assert_eq!(parse_target("main"), (None, "main"));
         assert_eq!(parse_target("ws/main"), (Some("ws"), "main"));
-        assert_eq!(
-            parse_target("trash/spec-999/main"),
-            (Some("trash/spec-999"), "main")
-        );
     }
 
     #[test]
     fn list_in_project_spans_workspaces() {
-        let (_tmp, store) = setup(); // proj + main/ws
-        crate::workspace::add(&store, "proj", "pinned", "ws2", None).unwrap();
-        resolve(&store, "proj", "main", "ws", AgentKind::Claude, "main").unwrap();
-        resolve(&store, "proj", "pinned", "ws2", AgentKind::Codex, "review").unwrap();
+        let (_tmp, store) = setup(); // proj + ws
+        crate::workspace::add(&store, "proj", "ws2", None).unwrap();
+        resolve(&store, "proj", "ws", AgentKind::Claude, "main").unwrap();
+        resolve(&store, "proj", "ws2", AgentKind::Codex, "review").unwrap();
 
         let rows: Vec<_> = list_in_project(&store, "proj")
             .unwrap()
             .into_iter()
-            .map(|(d, w, a)| (d, w, a.slug))
+            .map(|(w, a)| (w, a.slug))
             .collect();
-        assert!(rows.contains(&("main".into(), "ws".into(), "main".into())));
-        assert!(rows.contains(&("pinned".into(), "ws2".into(), "review".into())));
+        assert!(rows.contains(&("ws".into(), "main".into())));
+        assert!(rows.contains(&("ws2".into(), "review".into())));
     }
 
     #[test]
     fn close_signals_running_and_clears_lock() {
         let (_tmp, store) = setup();
-        write_lock(&store, "proj", "main", "ws", "main", 4242).unwrap();
+        write_lock(&store, "proj", "ws", "main", 4242).unwrap();
 
         use std::cell::Cell;
         let killed = Cell::new(0u32);
-        let pid = close(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            "main",
-            |_| true,
-            |p| killed.set(p),
-        );
+        let pid = close(&store, "proj", "ws", "main", |_| true, |p| killed.set(p));
         assert_eq!(pid, Some(4242));
         assert_eq!(killed.get(), 4242);
-        assert!(
-            !store
-                .agent_lock_path("proj", "main", "ws", "main")
-                .is_file()
-        );
+        assert!(!store.agent_lock_path("proj", "ws", "main").is_file());
 
         // Not running -> None, kill not called.
-        let pid = close(
-            &store,
-            "proj",
-            "main",
-            "ws",
-            "main",
-            |_| true,
-            |_| panic!("kill"),
-        );
+        let pid = close(&store, "proj", "ws", "main", |_| true, |_| panic!("kill"));
         assert_eq!(pid, None);
     }
 
     #[test]
     fn rename_collision_errors() {
         let (_tmp, store) = setup();
-        resolve(&store, "proj", "main", "ws", AgentKind::Claude, "a").unwrap();
-        resolve(&store, "proj", "main", "ws", AgentKind::Claude, "b").unwrap();
+        resolve(&store, "proj", "ws", AgentKind::Claude, "a").unwrap();
+        resolve(&store, "proj", "ws", AgentKind::Claude, "b").unwrap();
         assert!(matches!(
-            rename(&store, "proj", "main", "ws", "a", "b"),
+            rename(&store, "proj", "ws", "a", "b"),
             Err(Error::AlreadyExists { kind: "agent", .. })
         ));
     }
@@ -1129,7 +1065,7 @@ mod tests {
     fn resolve_unknown_workspace_errors() {
         let (_tmp, store) = setup();
         assert!(matches!(
-            resolve(&store, "proj", "main", "ghost", AgentKind::Claude, "main"),
+            resolve(&store, "proj", "ghost", AgentKind::Claude, "main"),
             Err(Error::NotFound {
                 kind: "workspace",
                 ..

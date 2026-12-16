@@ -1,14 +1,13 @@
 use std::path::Path;
 
-use crate::store::Store;
+use crate::store::{Store, WORKSPACES};
 
-/// Where the current working directory sits inside the data root: which project,
-/// dir, and workspace (each present only if the path reaches that level and the
+/// Where the current working directory sits inside the data root: which project
+/// and workspace (each present only if the path reaches that level and the
 /// corresponding entity actually exists).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Context {
     pub project: Option<String>,
-    pub dir: Option<String>,
     pub workspace: Option<String>,
 }
 
@@ -37,12 +36,11 @@ pub fn context_from(store: &Store, cwd: &Path) -> Context {
         Some(p) if store.project_manifest_path(p).is_file() => p.clone(),
         _ => return empty,
     };
-    let dir = comps
-        .get(1)
-        .filter(|d| store.dir_manifest_path(&project, d).is_file())
-        .cloned();
-    let workspace = match (&dir, comps.get(2)) {
-        (Some(dir), Some(ws)) if store.workspace_manifest_path(&project, dir, ws).is_file() => {
+    // Not in the trash: nothing works on a workspace there.
+    let workspace = match (comps.get(1), comps.get(2)) {
+        (Some(dir), Some(ws))
+            if dir == WORKSPACES && store.workspace_manifest_path(&project, ws).is_file() =>
+        {
             Some(ws.clone())
         }
         _ => None,
@@ -50,7 +48,6 @@ pub fn context_from(store: &Store, cwd: &Path) -> Context {
 
     Context {
         project: Some(project),
-        dir,
         workspace,
     }
 }
@@ -64,16 +61,15 @@ mod tests {
         let store = Store::new(tmp.path());
         store.ensure().unwrap();
         crate::project::add(&store, "proj").unwrap();
-        crate::workspace::add(&store, "proj", "main", "ws", None).unwrap();
+        crate::workspace::add(&store, "proj", "ws", None).unwrap();
         (tmp, store)
     }
 
     #[test]
     fn full_workspace_path() {
         let (_tmp, store) = setup();
-        let ctx = context_from(&store, &store.workspace_path("proj", "main", "ws"));
+        let ctx = context_from(&store, &store.workspace_path("proj", "ws"));
         assert_eq!(ctx.project.as_deref(), Some("proj"));
-        assert_eq!(ctx.dir.as_deref(), Some("main"));
         assert_eq!(ctx.workspace.as_deref(), Some("ws"));
     }
 
@@ -82,27 +78,34 @@ mod tests {
         let (_tmp, store) = setup();
         let ctx = context_from(&store, &store.project_dir("proj"));
         assert_eq!(ctx.project.as_deref(), Some("proj"));
-        assert_eq!(ctx.dir, None);
         assert_eq!(ctx.workspace, None);
     }
 
     #[test]
-    fn project_and_dir_without_workspace() {
+    fn between_project_and_workspace_is_the_project() {
         let (_tmp, store) = setup();
-        let ctx = context_from(&store, &store.dir_path("proj", "main"));
+        let ctx = context_from(&store, &store.workspaces_dir("proj"));
         assert_eq!(ctx.project.as_deref(), Some("proj"));
-        assert_eq!(ctx.dir.as_deref(), Some("main"));
         assert_eq!(ctx.workspace, None);
     }
 
     #[test]
     fn deeper_than_workspace_is_clamped() {
         let (_tmp, store) = setup();
-        let deep = store.workspace_path("proj", "main", "ws").join("src");
+        let deep = store.workspace_path("proj", "ws").join("src");
         let ctx = context_from(&store, &deep);
         assert_eq!(ctx.project.as_deref(), Some("proj"));
-        assert_eq!(ctx.dir.as_deref(), Some("main"));
         assert_eq!(ctx.workspace.as_deref(), Some("ws"));
+    }
+
+    #[test]
+    fn a_trashed_workspace_is_only_the_project() {
+        let (_tmp, store) = setup();
+        crate::workspace::trash(&store, "proj", "ws").unwrap();
+        crate::workspace::add(&store, "proj", "ws", None).unwrap();
+        let ctx = context_from(&store, &store.trash_dir("proj").join("ws"));
+        assert_eq!(ctx.project.as_deref(), Some("proj"));
+        assert_eq!(ctx.workspace, None);
     }
 
     #[test]
