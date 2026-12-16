@@ -3,9 +3,12 @@
 //! double-launch with its own pid lock (agent-agnostic) since most agents have
 //! no live-instance registry.
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
 use crate::slug::slugify;
@@ -53,6 +56,10 @@ pub struct Agent {
     /// The agent's own session id once known (some kinds mint it on first run).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Place among the workspace's agents once the user arranged them. Agents
+    /// without one come after, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
     pub created_at: String,
 }
 
@@ -76,6 +83,7 @@ pub fn resolve(
         slug: slug.to_string(),
         kind,
         session_id: None,
+        order: None,
         created_at: now_rfc3339(),
     };
     write_record(&path, &agent)?;
@@ -97,7 +105,7 @@ pub fn set_session_id(
     write_record(&path, &agent)
 }
 
-/// Lists a workspace's agents, sorted by slug.
+/// Lists a workspace's agents in the user's order; see [`reorder`].
 pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<Vec<Agent>> {
     ensure_workspace(store, project, dir, workspace)?;
     let agents_dir = store.workspace_path(project, dir, workspace).join("agents");
@@ -116,8 +124,54 @@ pub fn list(store: &Store, project: &str, dir: &str, workspace: &str) -> Result<
             agents.push(read_record(&path, slug)?);
         }
     }
-    agents.sort_by(|a, b| a.slug.cmp(&b.slug));
+    // Ids are time-ordered, so new agents line up behind the older ones.
+    agents.sort_by(|a, b| {
+        let place = |x: &Agent| x.order.unwrap_or(u32::MAX);
+        (place(a), &a.id).cmp(&(place(b), &b.id))
+    });
     Ok(agents)
+}
+
+/// Finds an agent by its id, which survives renames.
+pub fn find(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    workspace: &str,
+    id: &str,
+) -> Result<Option<Agent>> {
+    let agents = list(store, project, dir, workspace)?;
+    Ok(agents.into_iter().find(|a| a.id == id))
+}
+
+/// Arranges a workspace's agents: `slugs` come first, in this order, and any
+/// agent it leaves out keeps its place behind them.
+pub fn reorder(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    workspace: &str,
+    slugs: &[String],
+) -> Result<()> {
+    let mut agents = list(store, project, dir, workspace)?;
+    for slug in slugs {
+        if !agents.iter().any(|a| &a.slug == slug) {
+            return Err(Error::NotFound {
+                kind: "agent",
+                slug: slug.clone(),
+            });
+        }
+    }
+    let place = |a: &Agent| slugs.iter().position(|s| s == &a.slug);
+    agents.sort_by_key(|a| place(a).unwrap_or(usize::MAX)); // stable
+    for (i, mut a) in (0u32..).zip(agents) {
+        if a.order != Some(i) {
+            a.order = Some(i);
+            let path = store.agent_manifest_path(project, dir, workspace, &a.slug);
+            write_record(&path, &a)?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes an agent record. Its session transcript is untouched.
@@ -130,14 +184,17 @@ pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &s
             slug: slug.to_string(),
         });
     }
+    let id = read_record(&path, slug).map(|a| a.id);
     std::fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
     let _ = std::fs::remove_file(store.agent_lock_path(project, dir, workspace, slug));
-    crate::activity::clear(store, project, dir, workspace, slug);
+    if let Ok(id) = id {
+        crate::activity::clear(store, project, dir, workspace, &id);
+    }
     Ok(())
 }
 
 /// Every agent across a project's workspaces (trash excluded), as
-/// `(dir, workspace, agent)`, ordered by workspace then agent slug.
+/// `(dir, workspace, agent)`, ordered by workspace, then as in [`list`].
 pub fn list_in_project(store: &Store, project: &str) -> Result<Vec<(String, String, Agent)>> {
     let mut out = Vec::new();
     for ws in crate::workspace::list(store, project, None, false)? {
@@ -175,7 +232,8 @@ pub fn close(
     Some(pid)
 }
 
-/// Renames an agent record, preserving its id and session id.
+/// Renames an agent record, preserving its id and session id. Works on a running
+/// agent too: its lock moves along.
 pub fn rename(
     store: &Store,
     project: &str,
@@ -208,7 +266,21 @@ pub fn rename(
             slug: new_slug,
         });
     }
-    std::fs::rename(&path, &new_path).map_err(|e| Error::io(&new_path, e))?;
+    // The lock goes first, so the new name never looks free while the agent runs.
+    // Whatever lock lies at the new name has no record, so it is a leftover.
+    let lock = store.agent_lock_path(project, dir, workspace, slug);
+    let new_lock = store.agent_lock_path(project, dir, workspace, &new_slug);
+    match std::fs::rename(&lock, &new_lock) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&new_lock);
+        }
+        Err(e) => return Err(Error::io(&new_lock, e)),
+    }
+    if let Err(e) = std::fs::rename(&path, &new_path) {
+        let _ = std::fs::rename(&new_lock, &lock);
+        return Err(Error::io(&new_path, e));
+    }
     read_record(&new_path, &new_slug)
 }
 
@@ -306,27 +378,53 @@ pub fn claude_path_slug(path: &Path) -> String {
         .collect()
 }
 
-/// Finds the newest Codex session id recorded for `cwd` under `codex_home`.
-pub fn codex_discover(codex_home: &Path, cwd: &Path) -> Result<Option<String>> {
-    let mut rollouts: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+/// Finds the Codex session an agent started in `cwd`: the first one begun at or
+/// after `since` (RFC3339) that is not in `taken`, the sessions of other agents
+/// there. Codex mints its own ids, so this is the only way to learn them.
+pub fn codex_discover(
+    codex_home: &Path,
+    cwd: &Path,
+    since: &str,
+    taken: &[String],
+) -> Result<Option<String>> {
+    let since = parse_time(since).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let mut rollouts: Vec<(OffsetDateTime, PathBuf)> = Vec::new();
     collect_jsonl(&codex_home.join("sessions"), &mut rollouts)?;
-    rollouts.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
 
-    for (_, path) in rollouts {
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+    let mut first: Option<(OffsetDateTime, String)> = None;
+    for (modified, path) in rollouts {
+        // Cheap, and skips nearly all of a long history without opening it.
+        if modified < since {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let Some(first) = raw.lines().next() else {
+        let mut line = String::new();
+        if std::io::BufReader::new(file).read_line(&mut line).is_err() {
+            continue;
+        }
+        let Ok(CodexMeta { payload }) = serde_json::from_str::<CodexMeta>(&line) else {
             continue;
         };
-        let Ok(meta) = serde_json::from_str::<CodexMeta>(first) else {
+        let Some(id) = payload.id else { continue };
+        if payload.cwd.as_deref() != cwd.to_str() || taken.contains(&id) {
             continue;
-        };
-        if meta.payload.cwd.as_deref() == cwd.to_str() {
-            return Ok(meta.payload.id);
+        }
+        let started = payload
+            .timestamp
+            .as_deref()
+            .and_then(parse_time)
+            .unwrap_or(modified);
+        if started >= since && first.as_ref().is_none_or(|(t, _)| started < *t) {
+            first = Some((started, id));
         }
     }
-    Ok(None)
+    Ok(first.map(|(_, id)| id))
+}
+
+fn parse_time(s: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(s, &Rfc3339).ok()
 }
 
 #[derive(Deserialize)]
@@ -339,9 +437,10 @@ struct CodexMeta {
 struct CodexPayload {
     id: Option<String>,
     cwd: Option<String>,
+    timestamp: Option<String>,
 }
 
-fn collect_jsonl(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>) -> Result<()> {
+fn collect_jsonl(dir: &Path, out: &mut Vec<(OffsetDateTime, PathBuf)>) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -354,7 +453,8 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>) ->
         if meta.is_dir() {
             collect_jsonl(&path, out)?;
         } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            out.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), path));
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            out.push((modified.into(), path));
         }
     }
     Ok(())
@@ -532,31 +632,102 @@ mod tests {
     }
 
     #[test]
-    fn codex_discover_finds_newest_session_for_cwd() {
+    fn codex_discover_finds_the_agents_own_session() {
         let tmp = tempfile::tempdir().unwrap();
         let day = tmp.path().join("sessions/2026/06/03");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(
-            day.join("rollout-a.jsonl"),
-            r#"{"type":"session_meta","payload":{"id":"id-other","cwd":"/elsewhere"}}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            day.join("rollout-b.jsonl"),
-            r#"{"type":"session_meta","payload":{"id":"id-mine","cwd":"/ws"}}"#,
-        )
-        .unwrap();
+        for (id, cwd, hour) in [
+            ("elsewhere", "/else", 12),
+            ("earlier", "/ws", 9),
+            ("second", "/ws", 13),
+            ("first", "/ws", 11),
+        ] {
+            std::fs::write(
+                day.join(format!("rollout-{id}.jsonl")),
+                format!(
+                    r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":"{cwd}","timestamp":"2026-06-03T{hour:02}:00:00.5Z"}}}}"#
+                ) + "\n{}\n",
+            )
+            .unwrap();
+        }
+        let find = |cwd: &str, since: &str, taken: &[&str]| {
+            let taken: Vec<String> = taken.iter().map(|s| s.to_string()).collect();
+            codex_discover(tmp.path(), Path::new(cwd), since, &taken).unwrap()
+        };
+        let ten = "2026-06-03T10:00:00Z";
+        assert_eq!(find("/ws", ten, &[]).as_deref(), Some("first"));
+        assert_eq!(find("/ws", ten, &["first"]).as_deref(), Some("second"));
+        assert_eq!(find("/ws", ten, &["first", "second"]), None);
+        assert_eq!(find("/nope", ten, &[]), None);
+        // Nothing in the history is newer than a brand-new agent.
+        assert_eq!(find("/ws", &now_rfc3339(), &[]), None);
+    }
 
-        assert_eq!(
-            codex_discover(tmp.path(), Path::new("/ws"))
-                .unwrap()
-                .as_deref(),
-            Some("id-mine")
-        );
-        assert_eq!(
-            codex_discover(tmp.path(), Path::new("/nope")).unwrap(),
-            None
-        );
+    #[test]
+    fn codex_discover_accepts_a_session_without_a_timestamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("rollout-a.jsonl"),
+            r#"{"type":"session_meta","payload":{"id":"mine","cwd":"/ws"}}"#,
+        )
+        .unwrap();
+        let found =
+            codex_discover(tmp.path(), Path::new("/ws"), "2026-01-01T00:00:00Z", &[]).unwrap();
+        assert_eq!(found.as_deref(), Some("mine"));
+    }
+
+    fn slugs(store: &Store) -> Vec<String> {
+        let agents = list(store, "proj", "main", "ws").unwrap();
+        agents.into_iter().map(|a| a.slug).collect()
+    }
+
+    #[test]
+    fn agents_keep_the_order_they_were_given() {
+        let (_tmp, store) = setup();
+        let add = |slug| resolve(&store, "proj", "main", "ws", AgentKind::Claude, slug).unwrap();
+        let arrange = |order: &[&str]| {
+            let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            reorder(&store, "proj", "main", "ws", &order)
+        };
+        for slug in ["main", "b", "a"] {
+            add(slug);
+        }
+        assert_eq!(slugs(&store), ["main", "b", "a"], "oldest first");
+
+        arrange(&["a", "main", "b"]).unwrap();
+        assert_eq!(slugs(&store), ["a", "main", "b"]);
+        add("0-new");
+        assert_eq!(slugs(&store), ["a", "main", "b", "0-new"]);
+        rename(&store, "proj", "main", "ws", "main", "z").unwrap();
+        assert_eq!(slugs(&store), ["a", "z", "b", "0-new"]);
+
+        // Agents it does not mention stay behind, in their old order.
+        arrange(&["b"]).unwrap();
+        assert_eq!(slugs(&store), ["b", "a", "z", "0-new"]);
+        assert!(arrange(&["a", "ghost"]).is_err());
+        assert_eq!(slugs(&store), ["b", "a", "z", "0-new"]);
+    }
+
+    #[test]
+    fn renaming_a_running_agent_keeps_it_running() {
+        let (_tmp, store) = setup();
+        let a = resolve(&store, "proj", "main", "ws", AgentKind::Claude, "a").unwrap();
+        let alive = |pid| pid == 42;
+        let pid = |slug| running(&store, "proj", "main", "ws", slug, alive);
+        write_lock(&store, "proj", "main", "ws", "a", 42).unwrap();
+
+        rename(&store, "proj", "main", "ws", "a", "b").unwrap();
+        assert_eq!((pid("a"), pid("b")), (None, Some(42)));
+        let found = find(&store, "proj", "main", "ws", &a.id).unwrap();
+        assert_eq!(found.unwrap().slug, "b");
+
+        // A leftover lock at the new name does not make a stopped agent run.
+        clear_lock(&store, "proj", "main", "ws", "b");
+        write_lock(&store, "proj", "main", "ws", "c", 42).unwrap();
+        rename(&store, "proj", "main", "ws", "b", "c").unwrap();
+        assert_eq!(pid("c"), None);
     }
 
     #[test]

@@ -626,6 +626,14 @@ fn open_agent(
         .into());
     }
     let cwd = store.workspace_path(project, dir, ws);
+    let codex_session = |since: &str| {
+        let others: Vec<String> = agent::list(store, project, dir, ws)?
+            .into_iter()
+            .filter(|a| a.id != agent.id)
+            .filter_map(|a| a.session_id)
+            .collect();
+        agent::codex_discover(&codex_home(), &cwd, since, &others)
+    };
 
     // Decide resume vs fresh and the session id (minting it for kinds that can).
     let (resume, session_id): (bool, Option<String>) = match agent.kind {
@@ -642,9 +650,9 @@ fn open_agent(
         },
         AgentKind::Codex => match &agent.session_id {
             Some(id) => (true, Some(id.clone())),
-            // Codex mints its own id; recover an existing one for this cwd so we
+            // Codex mints its own id; look for one this agent has started, so we
             // resume even if a previous run never reached the post-exit step.
-            None => match agent::codex_discover(&codex_home(), &cwd)? {
+            None => match codex_session(&agent.created_at)? {
                 Some(id) => (true, Some(id)),
                 None => (false, None),
             },
@@ -658,13 +666,17 @@ fn open_agent(
     }
 
     let (program, mut args) = agent::command(agent.kind, resume, session_id.as_deref(), prompt);
-    activity::clear(store, project, dir, ws, slug);
+    activity::clear(store, project, dir, ws, &agent.id);
     if track && agent.kind == AgentKind::Claude {
         // Before the positional prompt, which must stay last.
         let mustr = std::env::current_exe()?;
+        let theme = activity::claude_theme(&claude_home());
         args.splice(
             0..0,
-            ["--settings".to_string(), activity::claude_settings(&mustr)],
+            [
+                "--settings".to_string(),
+                activity::claude_settings(&mustr, theme),
+            ],
         );
     }
     eprintln!(
@@ -677,20 +689,26 @@ fn open_agent(
         .current_dir(&cwd)
         .env(
             activity::STATE_ENV,
-            store.agent_state_path(project, dir, ws, slug),
+            store.agent_state_path(project, dir, ws, &agent.id),
         )
         .spawn()
         .map_err(|e| format!("failed to start {program}: {e}"))?;
     agent::write_lock(store, project, dir, ws, slug, child.id())?;
     let status = child.wait();
+    // It may have been renamed, or removed, while it ran.
+    let now = agent::find(store, project, dir, ws, &agent.id)
+        .ok()
+        .flatten();
+    let slug = now.as_ref().map_or(slug, |a| &a.slug);
     agent::clear_lock(store, project, dir, ws, slug);
-    activity::clear(store, project, dir, ws, slug);
+    activity::clear(store, project, dir, ws, &agent.id);
     let status = status.map_err(|e| format!("{program} exited abnormally: {e}"))?;
 
     // Codex mints its own id; capture it for next time.
     if matches!(agent.kind, AgentKind::Codex)
-        && agent.session_id.is_none()
-        && let Some(id) = agent::codex_discover(&codex_home(), &cwd)?
+        && session_id.is_none()
+        && now.is_some()
+        && let Some(id) = codex_session(&agent.created_at)?
     {
         agent::set_session_id(store, project, dir, ws, slug, &id)?;
     }

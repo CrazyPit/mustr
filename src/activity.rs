@@ -69,13 +69,13 @@ pub fn mark(path: &Path, activity: Activity) -> Result<()> {
 
 /// The agent's last reported activity, if it reports any. Only meaningful while
 /// the agent is running.
-pub fn read(store: &Store, project: &str, dir: &str, ws: &str, slug: &str) -> Option<Activity> {
-    read_file(&store.agent_state_path(project, dir, ws, slug))
+pub fn read(store: &Store, project: &str, dir: &str, ws: &str, id: &str) -> Option<Activity> {
+    read_file(&store.agent_state_path(project, dir, ws, id))
 }
 
 /// Forgets the reported activity (idempotent).
-pub fn clear(store: &Store, project: &str, dir: &str, ws: &str, slug: &str) {
-    let _ = std::fs::remove_file(store.agent_state_path(project, dir, ws, slug));
+pub fn clear(store: &Store, project: &str, dir: &str, ws: &str, id: &str) {
+    let _ = std::fs::remove_file(store.agent_state_path(project, dir, ws, id));
 }
 
 fn read_file(path: &Path) -> Option<Activity> {
@@ -84,8 +84,8 @@ fn read_file(path: &Path) -> Option<Activity> {
 
 /// Claude Code settings (for `--settings`) whose hooks report activity by
 /// running `<mustr> agent mark <state>`. They are added to the user's own hooks,
-/// not written to any settings file.
-pub fn claude_settings(mustr: &Path) -> String {
+/// not written to any settings file. `theme`, when given, overrides theirs.
+pub fn claude_settings(mustr: &Path, theme: Option<&str>) -> String {
     let hook = |state: Activity| {
         let command = format!(
             "{} agent mark {}",
@@ -96,7 +96,7 @@ pub fn claude_settings(mustr: &Path) -> String {
     };
     let any = |state| serde_json::json!([{ "hooks": hook(state) }]);
 
-    serde_json::json!({
+    let mut settings = serde_json::json!({
         "hooks": {
             "SessionStart": any(Activity::Idle),
             "UserPromptSubmit": any(Activity::Working),
@@ -111,8 +111,25 @@ pub fn claude_settings(mustr: &Path) -> String {
             ],
             "Stop": any(Activity::Done),
         }
-    })
-    .to_string()
+    });
+    if let Some(theme) = theme {
+        settings["theme"] = theme.into();
+    }
+    settings.to_string()
+}
+
+/// The theme to run Claude with in a GUI, whose colours the user picks there and
+/// may change at any time: follow the terminal. A special theme (colour-blind,
+/// ANSI, custom) is a deliberate choice and stays, so then this is `None`.
+pub fn claude_theme(claude_home: &Path) -> Option<&'static str> {
+    let theme = std::fs::read_to_string(claude_home.join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("theme")?.as_str().map(str::to_string));
+    match theme.as_deref() {
+        None | Some("dark" | "light" | "auto") => Some("auto"),
+        Some(_) => None,
+    }
 }
 
 /// Quotes `s` for `/bin/sh`.
@@ -179,12 +196,33 @@ mod tests {
 
     #[test]
     fn claude_settings_are_json_with_a_quoted_binary() {
-        let raw = claude_settings(Path::new("/Apps/My App's/mustr"));
+        let raw = claude_settings(Path::new("/Apps/My App's/mustr"), None);
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(
             v["hooks"]["Stop"][0]["hooks"][0]["command"],
             r"'/Apps/My App'\''s/mustr' agent mark done"
         );
         assert_eq!(v["hooks"]["Notification"].as_array().unwrap().len(), 2);
+        assert!(v.get("theme").is_none());
+        let raw = claude_settings(Path::new("/mustr"), Some("auto"));
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["theme"], "auto");
+    }
+
+    #[test]
+    fn claude_follows_the_terminal_unless_its_theme_is_special() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(claude_theme(home.path()), Some("auto"), "no settings");
+        for (settings, expected) in [
+            (r#"{}"#, Some("auto")),
+            (r#"{"theme":"dark"}"#, Some("auto")),
+            (r#"{"theme":"light"}"#, Some("auto")),
+            (r#"{"theme":"dark-daltonized"}"#, None),
+            (r#"{"theme":"custom:mine"}"#, None),
+            ("not json", Some("auto")),
+        ] {
+            std::fs::write(home.path().join("settings.json"), settings).unwrap();
+            assert_eq!(claude_theme(home.path()), expected, "{settings}");
+        }
     }
 }

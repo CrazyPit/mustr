@@ -1,15 +1,18 @@
 import AppKit
 
 /// The window: workspaces on the left, the selected one's agent on the right.
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let split = NSSplitViewController()
 
     private let store = SnapshotStore()
     private let sidebar = Sidebar()
     private let content = NSViewController()
+    private let header = Header()
+    /// Below the header: a terminal, the placeholder, or nothing.
+    private let stage = NSView()
     private let placeholder = Placeholder()
     private let notifier = Notifier()
-    private let tabs = NSSegmentedControl()
+    private var collapse: NSKeyValueObservation?
     private var sheet: NewWorkspaceSheet?
 
     /// Agents running in this app, by agent id, which survives renames.
@@ -32,6 +35,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var shownAgent: [String: String] = [:]
     /// Agents that finished while nobody was looking.
     private var unseen: Set<String> = []
+    /// Agents that ended here, so going back to them does not start them again.
+    private var ended: Set<String> = []
+    /// Waits for the user to settle on a workspace before starting its agent.
+    private var opening: DispatchWorkItem?
     private var reportedError: String?
 
     var runningSessions: Int { sessions.count }
@@ -46,9 +53,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         super.init(window: window)
-        let background = GhosttyRuntime.shared.background
-        window.appearance = NSAppearance(named: background.isLight ? .aqua : .darkAqua)
-        window.backgroundColor = background
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.minSize = NSSize(width: 640, height: 400)
@@ -57,6 +62,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.delegate = self
 
         content.view = NSView()
+        for v in [header, stage] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            content.view.addSubview(v)
+            v.leadingAnchor.constraint(equalTo: content.view.leadingAnchor).isActive = true
+            v.trailingAnchor.constraint(equalTo: content.view.trailingAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: content.view.topAnchor),
+            stage.topAnchor.constraint(equalTo: header.bottomAnchor),
+            stage.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
+        ])
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         side.minimumThickness = 190
         side.maximumThickness = 420
@@ -69,18 +85,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.center()
         window.setFrameAutosaveName("main")
 
-        let toolbar = NSToolbar(identifier: "main")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-        window.toolbarStyle = .unifiedCompact
+        let toggle = NSButton(
+            image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle sidebar")!,
+            target: split, action: #selector(NSSplitViewController.toggleSidebar(_:)))
+        toggle.isBordered = false
+        toggle.contentTintColor = .secondaryLabelColor
+        toggle.toolTip = "Toggle sidebar"
+        toggle.refusesFirstResponder = true
+        toggle.frame = NSRect(x: 0, y: 0, width: 36, height: Header.titleHeight)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = toggle
+        accessory.layoutAttribute = .left
+        window.addTitlebarAccessoryViewController(accessory)
+        collapse = side.observe(\.isCollapsed, options: .initial) { [weak self] _, _ in self?.makeRoomForButtons() }
 
-        tabs.segmentCount = 1  // the toolbar measures it before there is data
-        tabs.setLabel("main", forSegment: 0)
-        tabs.isHidden = true
-        tabs.trackingMode = .selectOne
-        tabs.target = self
-        tabs.action = #selector(tabPicked)
+        header.tabs.onSelect = { [weak self] in self?.showAgent($0) }
+        header.tabs.onAdd = { [weak self] in self?.quickAgent($0) }
+        header.tabs.onArrange = { [weak self] in self?.arrangeAgents($0) }
+        header.tabs.menuFor = { [weak self] in self?.tabMenu(for: $0) ?? [] }
 
         sidebar.onSelect = { [weak self] in self?.select($0) }
         sidebar.onNewWorkspace = { [weak self] in self?.askNewWorkspace(project: $0) }
@@ -91,14 +113,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         store.onChange = { [weak self] in self?.changed(from: $0, to: $1) }
         store.onError = { [weak self] in self?.storeFailed($0) }
+        applyTheme()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applyTheme), name: Settings.themeChanged, object: nil)
     }
+
+    @objc private func applyTheme() {
+        let theme = Settings.theme
+        window?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        window?.backgroundColor = NSColor(theme.background)
+        sidebar.themeChanged()
+        header.needsDisplay = true
+        renderHeader()
+    }
+
+    private func makeRoomForButtons() {
+        let hidden = split.splitViewItems.first?.isCollapsed == true
+        let full = window?.styleMask.contains(.fullScreen) == true
+        header.leadingInset = hidden && !full ? 108 : 0
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { makeRoomForButtons() }
+    func windowDidExitFullScreen(_ notification: Notification) { makeRoomForButtons() }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func start() {
         selected = UserDefaults.standard.string(forKey: "selected")
         showWindow(nil)
-        store.start()
+        store.start { [weak self] in self?.openShown() }
         render()
         if let problem = GhosttyRuntime.shared.problems.first {
             NSLog("ghostty config: %@", problem)
@@ -193,36 +236,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             for ws in p.workspaces {
                 index += 1
                 let name = ws.dir == "main" ? ws.slug : ws.dir + "/" + ws.slug
-                let kinds = ws.agents.isEmpty ? "No agent yet" : ws.agents.map(\.kind).joined(separator: ", ")
+                let kinds = agentKinds.compactMap { kind -> String? in
+                    let count = ws.agents.filter { $0.kind == kind }.count
+                    return count == 0 ? nil : count == 1 ? kind : "\(kind) ×\(count)"
+                }.joined(separator: ", ")
                 rows.append(
                     .workspace(
-                        id: ws.id, name: name, detail: ws.description ?? kinds, status: status(of: ws),
+                        id: ws.id, name: name, detail: ws.description ?? (kinds.isEmpty ? "No agent yet" : kinds),
+                        status: status(of: ws),
                         index: index))
             }
         }
         sidebar.show(rows, selected: selected)
-        renderTabs()
+        renderHeader()
         renderContent()
         let waiting = ordered.filter { status(of: $0.workspace) == .waiting }.count
         NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil
     }
 
-    private func renderTabs() {
+    private func renderHeader() {
         guard let (project, ws) = current else {
             window?.title = "mustr"
-            window?.subtitle = ""
-            tabs.isHidden = true
+            header.show(path: ["mustr"], kind: nil)
+            header.tabs.isHidden = true
             return
         }
+        let name = ws.dir == "main" ? ws.slug : ws.dir + "/" + ws.slug
+        let shown = agent(in: ws)
         window?.title = ws.slug
-        if window?.subtitle.hasPrefix(project.slug) != true { window?.subtitle = project.slug }
-        tabs.isHidden = ws.agents.count < 2
-        tabs.segmentCount = ws.agents.count
-        for (i, a) in ws.agents.enumerated() {
-            tabs.setLabel(a.slug, forSegment: i)
-            tabs.setToolTip(a.kind, forSegment: i)
-        }
-        if let shown = agent(in: ws), let i = ws.agents.firstIndex(of: shown) { tabs.selectedSegment = i }
+        header.show(path: [project.slug, name] + (shown.map { [$0.slug] } ?? []), kind: shown?.kind)
+        header.tabs.isHidden = false
+        header.tabs.show(
+            ws.agents.map { Tab(id: $0.id, name: $0.slug, kind: $0.kind, status: status(of: $0)) },
+            selected: shown?.id)
     }
 
     private func renderContent() {
@@ -245,9 +291,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return put(placeholder)
         }
         if let terminal = sessions[agent.id] { return put(terminal) }
+        // It is about to start: a button would only flash by.
+        if opensByItself(agent) { return stage.subviews.forEach { $0.removeFromSuperview() } }
         if let pid = agent.pid {
             placeholder.show(
-                "\(agent.slug) is running in another terminal", "\(agent.kind), pid \(pid)", button: "Stop It"
+                "\(agent.slug) is running in another terminal", "\(agent.kind), pid \(pid)", button: "Close It"
             ) { [weak self] in self?.close(agent, in: ws, project) }
         } else {
             placeholder.show(agent.slug, ws.description ?? ws.path, button: "Open \(agent.kind)") {
@@ -258,16 +306,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func put(_ view: NSView) {
-        guard view.superview !== content.view else { return }
-        content.view.subviews.forEach { $0.removeFromSuperview() }
-        let area = content.view.safeAreaLayoutGuide
+        guard view.superview !== stage else { return }
+        stage.subviews.forEach { $0.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false
-        content.view.addSubview(view)
+        stage.addSubview(view)
         NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: area.topAnchor),
-            view.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
-            view.leadingAnchor.constraint(equalTo: area.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
+            view.topAnchor.constraint(equalTo: stage.topAnchor),
+            view.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
         ])
         window?.makeFirstResponder(view)
     }
@@ -276,10 +323,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard store.snapshot.find(id) != nil else { return }
         selected = id
         UserDefaults.standard.set(id, forKey: "selected")
-        window?.subtitle = ""
+        header.show(branch: "")
         render()
         markSeen()
         loadBranch()
+        openShown()
+    }
+
+    private func showAgent(_ id: String) {
+        guard let ws = current?.workspace else { return }
+        shownAgent[ws.id] = id
+        render()
+        markSeen()
+        openShown()
+    }
+
+    private func opensByItself(_ agent: Agent) -> Bool {
+        Settings.opensAgents && agent.pid == nil && sessions[agent.id] == nil && !ended.contains(agent.id)
+    }
+
+    /// Starts the agent on screen, if it should start by itself. Passing through
+    /// workspaces on the way to another one starts nothing.
+    private func openShown() {
+        opening?.cancel()
+        guard let agent = currentAgent, opensByItself(agent) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let (project, ws) = self.current, let shown = self.currentAgent,
+                shown.id == agent.id, self.opensByItself(shown)
+            else { return }
+            self.open(shown, in: ws, project)
+        }
+        opening = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     private func markSeen() {
@@ -294,7 +369,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             [weak self] result in
             guard let self, self.selected == ws.id, case .success(let detail) = result else { return }
             let mounts = detail.sources.map { $0.kind == "worktree" ? "\($0.slug) ⎇ \($0.detail)" : $0.slug }
-            self.window?.subtitle = ([project.slug] + mounts).joined(separator: "  ·  ")
+            self.header.show(branch: mounts.joined(separator: "  ·  "))
         }
     }
 
@@ -317,7 +392,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let run = TerminalCommand(
             command: "\(shell) -lic 'exec /bin/sh \"$MUSTR_APP_LAUNCH\"'", directory: ws.path,
             environment: env)
-        guard let view = TerminalView(frame: content.view.bounds, scale: window.backingScaleFactor, run: run)
+        guard let view = TerminalView(frame: stage.bounds, scale: window.backingScaleFactor, run: run)
         else { return show(MustrError(message: "Could not create a terminal.")) }
 
         let id = agent.id
@@ -334,18 +409,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self.render()
             }
         }
+        ended.remove(id)
         sessions[id] = view
         render()
     }
 
     private func exited(_ id: String) {
         guard let terminal = sessions.removeValue(forKey: id) else { return }
+        ended.insert(id)
         terminal.removeFromSuperview()
         terminal.destroy()
         store.refresh { [weak self] in self?.render() }
     }
 
     private func close(_ agent: Agent, in ws: Workspace, _ project: Project) {
+        ended.insert(agent.id)
         if let terminal = sessions.removeValue(forKey: agent.id) {
             terminal.removeFromSuperview()
             terminal.destroy()
@@ -388,8 +466,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    @objc func stopAgent(_ sender: Any?) {
-        guard let (project, ws) = current, let agent = agent(in: ws) else { return }
+    @objc func closeAgent(_ sender: Any?) {
+        // ⌘W in another window, such as Settings, is about that window.
+        if let key = NSApp.keyWindow, key !== window {
+            if key.sheetParent == nil { key.performClose(sender) }
+            return
+        }
+        if let (project, ws) = current, let agent = agent(in: ws) { askToClose(agent, in: ws, project) }
+    }
+
+    private func askToClose(_ agent: Agent, in ws: Workspace, _ project: Project) {
         let text: String
         switch agent.activity {
         case _ where agent.pid == nil: return close(agent, in: ws, project)
@@ -397,7 +483,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .working, .waiting: text = "It is in the middle of a turn. The session is kept."
         case nil: text = "\(agent.kind) does not report whether it is working. The session is kept."
         }
-        ask("Stop \(agent.slug)?", text, button: "Stop") {
+        ask("Close \(agent.slug)?", text, button: "Close") {
             [weak self] in self?.close(agent, in: ws, project)
         }
     }
@@ -415,16 +501,64 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func nextAgent(_ sender: Any?) {
         guard let ws = current?.workspace, let agent = agent(in: ws), let i = ws.agents.firstIndex(of: agent)
         else { return }
-        shownAgent[ws.id] = ws.agents[(i + 1) % ws.agents.count].id
-        render()
-        markSeen()
+        showAgent(ws.agents[(i + 1) % ws.agents.count].id)
     }
 
-    @objc private func tabPicked() {
-        guard let ws = current?.workspace, ws.agents.indices.contains(tabs.selectedSegment) else { return }
-        shownAgent[ws.id] = ws.agents[tabs.selectedSegment].id
-        render()
-        markSeen()
+    /// The buttons next to the tabs: no questions, mustr picks a free name.
+    private func quickAgent(_ kind: String) {
+        guard let (project, ws) = current else { return }
+        addAgent("", kind: kind, to: ws, project) { [weak self] in
+            if let error = $0 { self?.show(error) }
+        }
+    }
+
+    private func arrangeAgents(_ ids: [String]) {
+        guard let (project, ws) = current else { return }
+        var args = ws.target(in: project.slug)
+        args["agents"] = ids.compactMap { id in ws.agents.first { $0.id == id }?.slug }
+        Mustr.shared.call("reorder_agents", args) { [weak self] error in
+            // Nothing changed on disk then, so put the tabs back.
+            if let error {
+                self?.show(error)
+                self?.render()
+            }
+            self?.store.refresh()
+        }
+    }
+
+    @objc func renameAgent(_ sender: Any?) {
+        if let (project, ws) = current, let agent = agent(in: ws) { askToRename(agent, in: ws, project) }
+    }
+
+    private func askToRename(_ agent: Agent, in ws: Workspace, _ project: Project) {
+        prompt("Rename agent", fields: [("Name", "", agent.slug)], button: "Rename") { [weak self] values, done in
+            var args = ws.target(in: project.slug)
+            args["agent"] = agent.slug
+            args["name"] = values[0]
+            Mustr.shared.call("rename_agent", args) { error in
+                done(error)
+                self?.store.refresh()
+            }
+        }
+    }
+
+    private func tabMenu(for id: String) -> [NSMenuItem] {
+        guard let (project, ws) = current, let agent = ws.agents.first(where: { $0.id == id }) else { return [] }
+        func copy(_ text: String) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        let close = ActionItem("Close Agent") { [weak self] in self?.askToClose(agent, in: ws, project) }
+        close.isEnabled = agent.pid != nil || sessions[id] != nil
+        let session = ActionItem("Copy \(agent.kind.capitalized) Session ID") { copy(agent.sessionId ?? "") }
+        session.isEnabled = agent.sessionId != nil
+        return [
+            ActionItem("Rename Agent…") { [weak self] in self?.askToRename(agent, in: ws, project) },
+            close,
+            .separator(),
+            ActionItem("Copy Agent ID") { copy(agent.id) },
+            session,
+        ]
     }
 
     @objc func removeAgent(_ sender: Any?) {
@@ -611,8 +745,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(openAgent): return currentAgent.map { $0.pid == nil && sessions[$0.id] == nil } ?? (current != nil)
-        case #selector(stopAgent): return currentAgent.map { $0.pid != nil || sessions[$0.id] != nil } ?? false
+        case #selector(closeAgent) where NSApp.keyWindow !== window: return true
+        case #selector(closeAgent): return currentAgent.map { $0.pid != nil || sessions[$0.id] != nil } ?? false
         case #selector(removeAgent): return currentAgent.map { $0.pid == nil } ?? false
+        case #selector(renameAgent): return currentAgent != nil
         case #selector(nextAgent): return (current?.workspace.agents.count ?? 0) > 1
         case #selector(goToWorkspace): return item.tag <= ordered.count
         case #selector(renameWorkspace), #selector(revealWorkspace), #selector(copyPath),
@@ -681,42 +817,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    // MARK: Toolbar
-
-    private static let tabsItem = NSToolbarItem.Identifier("agents")
-    private static let addItem = NSToolbarItem.Identifier("new-agent")
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.tabsItem, Self.addItem]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(
-        _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar: Bool
-    ) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: id)
-        switch id {
-        case Self.tabsItem:
-            item.label = "Agents"
-            item.view = tabs
-        case Self.addItem:
-            item.label = "New Agent"
-            item.toolTip = "New agent in this workspace"
-            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New agent")
-            item.target = self
-            item.action = #selector(newAgent(_:))
-        default: return nil
-        }
-        return item
-    }
-
     #if DEBUG
         var debugSnapshot: Snapshot { store.snapshot }
         var debugTerminal: TerminalView? { currentAgent.flatMap { sessions[$0.id] } }
         var debugSheet: NewWorkspaceSheet? { sheet }
+        var debugHeader: Header { header }
+        func debugTabMenu(_ slug: String) -> [NSMenuItem] {
+            current?.workspace.agents.first { $0.slug == slug }.map { tabMenu(for: $0.id) } ?? []
+        }
         func debugStatus() -> String {
             ordered.map { "\($0.workspace.slug)=\(status(of: $0.workspace))" }.joined(separator: " ")
         }

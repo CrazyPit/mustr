@@ -81,6 +81,42 @@
                 RunLoop.main.add(timer, forMode: .common)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 print("still here, dialog=\(NSApp.modalWindow != nil)")
+            case "tab": if let tab = main.debugHeader.tabs.debugTab(arg) { await drag(tab, by: 0) }
+            case "drag":  // drag <agent> <points to the right>
+                let p = arg.split(separator: " ").map(String.init)
+                if let tab = main.debugHeader.tabs.debugTab(p[0]) { await drag(tab, by: Double(p[1])!) }
+            case "add":  // add <kind>: clicks the button
+                if let button = main.debugHeader.tabs.debugButton(arg) { await drag(button, by: 0) }
+            case "header": print("header: \(main.debugHeader.pathText) | \(main.debugHeader.tabs.debugNames)")
+            case "tabmenu":  // tabmenu <agent> [<item>]
+                let p = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                let items = main.debugTabMenu(p[0])
+                if p.count == 1 {
+                    print("menu:", items.map { $0.isSeparatorItem ? "—" : $0.title + ($0.isEnabled ? "" : " (off)") })
+                } else if let item = items.first(where: { $0.title == p[1] }) {
+                    NSApp.sendAction(item.action!, to: item.target, from: item)
+                }
+            case "answer":  // answer <text>: fills in the sheet's field and confirms
+                guard let sheet = main.window?.attachedSheet else { return print("no sheet") }
+                (sheet.firstResponder as? NSTextView)?.string = arg
+                sheet.makeFirstResponder(nil)
+                // Buttons do not react while the screen is locked.
+                main.window!.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                if let left = main.window?.attachedSheet {
+                    print("still a sheet:", labels(in: left.contentView!))
+                }
+            case "theme": Settings.theme = Theme.all.first { $0.id == arg }!
+            case "autoopen": Settings.opensAgents = arg == "on"
+            case "settings":  // settings <file>: opens the window and photographs it
+                NSApp.sendAction(#selector(AppDelegate.showSettings(_:)), to: NSApp.delegate, from: nil)
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                if let w = NSApp.windows.first(where: { $0.title == "Settings" }) { shot(arg, w) }
+            case "sidebar": main.split.toggleSidebar(nil)
+            case "windows": print("windows:", NSApp.windows.filter(\.isVisible).map(\.title))
+            case "resize":
+                let p = arg.split(separator: " ").map { Double($0)! }
+                main.window!.setContentSize(NSSize(width: p[0], height: p[1]))
             case "ctrl":  // ctrl <characters in the active layout> <key code>
                 let p = arg.split(separator: " ").map(String.init)
                 key(p[0], code: UInt16(p[1])!, .control, main)
@@ -98,6 +134,44 @@
             case "quit": exit(0)
             default: print("unknown command: \(line)")
             }
+        }
+
+        /// Real mouse events, through the window's own dispatch.
+        @MainActor
+        private static func drag(_ view: NSView, by dx: Double) async {
+            let window = view.window!
+            var target: NSView?
+            let from = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            func post(_ type: NSEvent.EventType, _ x: Double) async {
+                let event = NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: from.x + x, y: from.y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+                if window.isKeyWindow || view is NSButton {
+                    NSApp.postEvent(event, atStart: false)
+                } else {
+                    // The first click on an inactive window only activates it, and on a
+                    // locked screen that never happens. So deliver to whatever is there.
+                    if type == .leftMouseDown {
+                        target = window.contentView!.superview!.hitTest(event.locationInWindow)
+                        if target !== view { print("click lands on", target as Any) }
+                    }
+                    switch type {
+                    case .leftMouseDown: target?.mouseDown(with: event)
+                    case .leftMouseDragged: target?.mouseDragged(with: event)
+                    default: target?.mouseUp(with: event)
+                    }
+                }
+                if type != .leftMouseDown { try? await Task.sleep(nanoseconds: 20_000_000) }
+            }
+            await post(.leftMouseDown, 0)
+            if dx != 0 { for i in 1...10 { await post(.leftMouseDragged, dx * Double(i) / 10) } }
+            await post(.leftMouseUp, dx)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+
+        private static func labels(in view: NSView) -> [String] {
+            view.subviews.flatMap { labels(in: $0) } + [(view as? NSTextField)?.stringValue].compactMap { $0 }
         }
 
         private static func views(in view: NSView) -> [NSButton] {
@@ -174,7 +248,15 @@
                 let image = CGWindowListCreateImage(
                     .null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming])
             else { return print("shot failed") }
-            let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+            var bitmap = NSBitmapImageRep(cgImage: image)
+            let locked = CGSessionCopyCurrentDictionary() as? [String: Any]
+            if locked?["CGSSessionScreenIsLocked"] as? Bool == true {
+                // Nothing is on screen; draw the views instead, all but the terminal.
+                let frame = window.contentView!.superview!
+                bitmap = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            }
+            let data = bitmap.representation(using: .png, properties: [:])
             try? data?.write(to: URL(fileURLWithPath: path))
             print("shot \(path)")
         }

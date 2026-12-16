@@ -55,6 +55,7 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         table.headerView = nil
         table.backgroundColor = .clear
         table.rowSizeStyle = .custom
+        table.selectionHighlightStyle = .none  // SelectionRow draws it
         table.intercellSpacing = NSSize(width: 0, height: 1)
         table.allowsEmptySelection = true
         table.addTableColumn(NSTableColumn(identifier: .init("row")))
@@ -69,7 +70,20 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        view = scroll
+        view = ChromeView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    func themeChanged() {
+        view.needsDisplay = true
+        table.enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
     }
 
     func show(_ new: [SidebarRow], selected: String?) {
@@ -93,6 +107,8 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { SelectionRow() }
 
     func tableView(_ t: NSTableView, heightOfRow row: Int) -> CGFloat {
         if case .project = rows[row] { return 30 }
@@ -133,6 +149,26 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         menu.removeAllItems()
         guard rows.indices.contains(table.clickedRow) else { return }
         menuFor?(rows[table.clickedRow]).forEach(menu.addItem)
+    }
+}
+
+/// A plain themed background, instead of the translucent system one.
+private final class ChromeView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(Settings.theme.chrome).setFill()
+        dirtyRect.fill()
+    }
+}
+
+/// Marks the selected workspace softly, so that status colours stay readable.
+private final class SelectionRow: NSTableRowView {
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+    override var isSelected: Bool { didSet { needsDisplay = true } }
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard isSelected else { return }
+        let theme = Settings.theme
+        NSColor(theme.accent).withAlphaComponent(theme.isDark ? 0.28 : 0.18).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 0), xRadius: 6, yRadius: 6).fill()
     }
 }
 
@@ -202,7 +238,6 @@ private final class WorkspaceCell: NSTableCellView {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
-        textField = name  // turns white on selection
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             dot.centerYAnchor.constraint(equalTo: name.centerYAnchor),

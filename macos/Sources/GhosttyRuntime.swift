@@ -8,8 +8,7 @@ final class GhosttyRuntime {
     static let shared = GhosttyRuntime()
 
     private(set) var app: ghostty_app_t!
-    private(set) var background = NSColor(white: 0.1, alpha: 1)
-    private(set) var foreground = NSColor(white: 0.9, alpha: 1)
+    private var config: ghostty_config_t!
     private(set) var problems: [String] = []
 
     /// Used where the user's own Ghostty config says nothing.
@@ -17,8 +16,6 @@ final class GhosttyRuntime {
         font-size = 13
         window-padding-x = 12
         window-padding-y = 8
-        background = #15171c
-        foreground = #d6d9e0
         cursor-style-blink = false
         """
 
@@ -27,17 +24,10 @@ final class GhosttyRuntime {
 
     private init() {
         ghostty_init(0, nil)
-        let config = ghostty_config_new()!
-        let defaults = Self.defaults
-        ghostty_config_load_string(config, defaults, UInt(defaults.utf8.count), "mustr-defaults")
-        ghostty_config_load_default_files(config)
-        ghostty_config_load_recursive_files(config)
-        ghostty_config_finalize(config)
+        config = Self.configuration(Settings.theme)
         for i in 0..<ghostty_config_diagnostics_count(config) {
             problems.append(String(cString: ghostty_config_get_diagnostic(config, i).message))
         }
-        background = Self.color(config, "background") ?? background
-        foreground = Self.color(config, "foreground") ?? foreground
 
         var runtime = ghostty_runtime_config_s()
         runtime.userdata = Unmanaged.passUnretained(self).toOpaque()
@@ -66,8 +56,7 @@ final class GhosttyRuntime {
             TerminalView.from(info).closeRequested()
         }
         app = ghostty_app_new(&runtime, config)
-        ghostty_app_set_color_scheme(
-            app, background.isLight ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK)
+        ghostty_app_set_color_scheme(app, Self.scheme(Settings.theme))
 
         let center = NotificationCenter.default
         center.addObserver(
@@ -79,6 +68,33 @@ final class GhosttyRuntime {
         center.addObserver(
             forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main
         ) { [unowned self] _ in ghostty_app_keyboard_changed(app) }
+    }
+
+    /// Recolours every open terminal.
+    func apply(_ theme: Theme) {
+        let old = config
+        config = Self.configuration(theme)
+        ghostty_app_update_config(app, config)
+        ghostty_app_set_color_scheme(app, Self.scheme(theme))
+        ghostty_config_free(old)
+    }
+
+    static func scheme(_ theme: Theme) -> ghostty_color_scheme_e {
+        theme.isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT
+    }
+
+    /// The user's Ghostty config with the theme's colours on top.
+    private static func configuration(_ theme: Theme) -> ghostty_config_t {
+        let config = ghostty_config_new()!
+        func load(_ text: String, _ name: String) {
+            ghostty_config_load_string(config, text, UInt(text.utf8.count), name)
+        }
+        load(defaults, "mustr-defaults")
+        ghostty_config_load_default_files(config)
+        ghostty_config_load_recursive_files(config)
+        load(theme.terminalConfig, "mustr-theme")
+        ghostty_config_finalize(config)
+        return config
     }
 
     /// Called from any thread, very often under heavy output. One queued tick is
@@ -95,19 +111,5 @@ final class GhosttyRuntime {
             os_unfair_lock_unlock(&tickLock)
             ghostty_app_tick(app)
         }
-    }
-
-    private static func color(_ config: ghostty_config_t, _ key: String) -> NSColor? {
-        var c = ghostty_config_color_s()
-        guard ghostty_config_get(config, &c, key, UInt(key.utf8.count)) else { return nil }
-        return NSColor(
-            srgbRed: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1)
-    }
-}
-
-extension NSColor {
-    var isLight: Bool {
-        guard let c = usingColorSpace(.sRGB) else { return false }
-        return 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent > 0.5
     }
 }

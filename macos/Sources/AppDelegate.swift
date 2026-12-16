@@ -2,6 +2,9 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var main: MainWindowController!
+    private lazy var settings = SettingsWindowController()
+
+    @objc func showSettings(_ sender: Any?) { settings.showWindow(nil) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         main = MainWindowController()
@@ -76,6 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu("mustr", [
             item("About mustr", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(),
+            item("Settings…", #selector(showSettings(_:)), ",", to: self),
+            .separator(),
             item("Hide mustr", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             .separator(),
@@ -122,10 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
         menu("Agent", [
             item("Open Agent", #selector(Main.openAgent(_:)), "\r", to: main),
-            item("Stop Agent", #selector(Main.stopAgent(_:)), "w", to: main),
+            item("Close Agent", #selector(Main.closeAgent(_:)), "w", to: main),
             .separator(),
             item("New Agent…", #selector(Main.newAgent(_:)), "t", to: main),
             item("Next Agent", #selector(Main.nextAgent(_:)), "]", [.command, .shift], to: main),
+            item("Rename Agent…", #selector(Main.renameAgent(_:)), to: main),
             item("Remove Agent…", #selector(Main.removeAgent(_:)), to: main),
         ])
         let window = NSMenuItem()

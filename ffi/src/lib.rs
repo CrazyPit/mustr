@@ -78,6 +78,8 @@ enum Request {
     AddAgent {
         #[serde(flatten)]
         target: Target,
+        /// Empty: the kind, numbered if that is taken.
+        #[serde(default)]
         name: String,
         kind: String,
     },
@@ -85,6 +87,18 @@ enum Request {
         #[serde(flatten)]
         target: Target,
         agent: String,
+    },
+    RenameAgent {
+        #[serde(flatten)]
+        target: Target,
+        agent: String,
+        name: String,
+    },
+    /// Arranges a workspace's agents, given all their slugs.
+    ReorderAgents {
+        #[serde(flatten)]
+        target: Target,
+        agents: Vec<String>,
     },
 }
 
@@ -111,6 +125,7 @@ struct AgentView {
     id: String,
     slug: String,
     kind: &'static str,
+    session_id: Option<String>,
     /// The live pid holding the agent, wherever it was started.
     pid: Option<u32>,
     activity: Option<&'static str>,
@@ -201,19 +216,17 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
             name,
             kind,
         } => {
-            let slug = slugify(&name);
+            let kind = parse_kind(&kind)?;
+            let slug = if name.is_empty() {
+                free_name(store, &t, kind)?
+            } else {
+                slugify(&name)
+            };
             if slug.is_empty() {
                 return Err(format!("'{name}' is not a valid name"));
             }
-            let a = agent::resolve(
-                store,
-                &t.project,
-                &t.dir,
-                &t.workspace,
-                parse_kind(&kind)?,
-                &slug,
-            )
-            .map_err(text)?;
+            let a = agent::resolve(store, &t.project, &t.dir, &t.workspace, kind, &slug)
+                .map_err(text)?;
             Ok(json!({ "slug": a.slug }))
         }
         Request::RemoveAgent { target: t, agent } => {
@@ -230,6 +243,19 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
                 return Err(format!("agent '{agent}' is running, stop it first"));
             }
             agent::remove(store, &t.project, &t.dir, &t.workspace, &agent).map_err(text)?;
+            Ok(Value::Null)
+        }
+        Request::RenameAgent {
+            target: t,
+            agent,
+            name,
+        } => {
+            let a = agent::rename(store, &t.project, &t.dir, &t.workspace, &agent, &name)
+                .map_err(text)?;
+            Ok(json!({ "slug": a.slug }))
+        }
+        Request::ReorderAgents { target: t, agents } => {
+            agent::reorder(store, &t.project, &t.dir, &t.workspace, &agents).map_err(text)?;
             Ok(Value::Null)
         }
     }
@@ -275,11 +301,12 @@ fn agent_view(store: &Store, project: &str, dir: &str, ws: &str, a: agent::Agent
     AgentView {
         // A killed agent leaves its last state behind; it means nothing now.
         activity: pid
-            .and_then(|_| activity::read(store, project, dir, ws, &a.slug))
+            .and_then(|_| activity::read(store, project, dir, ws, &a.id))
             .map(|s| s.as_str()),
         pid,
         id: a.id,
         slug: a.slug,
+        session_id: a.session_id,
         kind: a.kind.as_str(),
     }
 }
@@ -352,6 +379,15 @@ fn ensure_stopped(store: &Store, t: &Target) -> Outcome<()> {
         }
     }
     Ok(())
+}
+
+/// A name nobody uses for another agent of `kind`: `codex`, then `codex-2`, …
+fn free_name(store: &Store, t: &Target, kind: AgentKind) -> Outcome<String> {
+    let agents = agent::list(store, &t.project, &t.dir, &t.workspace).map_err(text)?;
+    let kind = kind.as_str();
+    let names = std::iter::once(kind.to_string()).chain((2..).map(|n| format!("{kind}-{n}")));
+    let free = |name: &String| !agents.iter().any(|a| &a.slug == name);
+    Ok(names.into_iter().find(free).expect("names never run out"))
 }
 
 fn parse_kind(kind: &str) -> Outcome<AgentKind> {
@@ -522,8 +558,9 @@ mod tests {
         root.ok(json!({"op": "add_workspace", "project": "p", "name": "x", "agent": "claude"}));
         let store = root.store();
         agent::write_lock(&store, "p", "main", "x", "main", std::process::id()).unwrap();
+        let id = agent::list(&store, "p", "main", "x").unwrap()[0].id.clone();
         activity::mark(
-            &store.agent_state_path("p", "main", "x", "main"),
+            &store.agent_state_path("p", "main", "x", &id),
             activity::Activity::Waiting,
         )
         .unwrap();
@@ -576,6 +613,48 @@ mod tests {
         root.ok(t("remove_agent", "agent", "review"));
         root.err(t("remove_agent", "agent", "review"));
         root.err(t("add_agent", "name", "!!!"));
+    }
+
+    #[test]
+    fn agents_can_be_named_automatically_renamed_and_arranged() {
+        let root = Root::new();
+        root.ok(json!({"op": "add_project", "name": "p"}));
+        root.ok(json!({"op": "add_workspace", "project": "p", "name": "x", "agent": "claude"}));
+        let run = |op: &str, extra: Value| {
+            let mut v = json!({"op": op, "project": "p", "dir": "main", "workspace": "x"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            root.raw(v)
+        };
+        let agents = || {
+            let snap = root.ok(json!({"op": "snapshot"}));
+            let list = snap["projects"][0]["workspaces"][0]["agents"].clone();
+            let slugs = list.as_array().unwrap().iter();
+            slugs
+                .map(|a| a["slug"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let added = run("add_agent", json!({"kind": "codex"}));
+        assert_eq!(added["ok"]["slug"], "codex");
+        let added = run("add_agent", json!({"kind": "codex"}));
+        assert_eq!(added["ok"]["slug"], "codex-2");
+
+        let store = root.store();
+        agent::write_lock(&store, "p", "main", "x", "codex", std::process::id()).unwrap();
+        let renamed = run("rename_agent", json!({"agent": "codex", "name": "Review"}));
+        assert_eq!(renamed["ok"]["slug"], "review");
+        let snap = root.ok(json!({"op": "snapshot"}));
+        let a = &snap["projects"][0]["workspaces"][0]["agents"][1];
+        assert_eq!(a["pid"], std::process::id(), "still running");
+
+        run(
+            "reorder_agents",
+            json!({"agents": ["codex-2", "main", "review"]}),
+        );
+        assert_eq!(agents(), ["codex-2", "main", "review"]);
+        let taken = run("rename_agent", json!({"agent": "main", "name": "review"}));
+        assert!(taken["error"].as_str().unwrap().contains("exists"));
     }
 
     #[test]

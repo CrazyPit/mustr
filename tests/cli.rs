@@ -1480,12 +1480,38 @@ fn agent_open_track_installs_hooks_and_cleans_up() {
     assert_eq!(args[0], "--settings");
     assert!(args[1].contains("agent mark done"), "{}", args[1]);
     assert_eq!(args.last(), Some(&"do it"), "the prompt stays positional");
-    assert_eq!(
-        std::fs::read_to_string(seen).unwrap().trim(),
-        agents.join("main.state").to_str().unwrap()
-    );
-    assert!(!agents.join("main.state").exists(), "cleared on exit");
+    let state = std::fs::read_to_string(seen).unwrap();
+    let state = std::path::Path::new(state.trim());
+    assert_eq!(state.parent().unwrap(), agents);
+    assert!(!state.exists(), "cleared on exit");
     assert!(!agents.join("main.lock").exists(), "cleared on exit");
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_renamed_while_it_runs_is_cleaned_up_under_its_new_name() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let agents = cli.root.join("projects/proj/main/tb-1/agents");
+    let (path, _) = fake_claude(
+        &cli,
+        &format!(
+            "'{}' agent rename -p proj -w tb-1 main review && test -f '{}'",
+            env!("CARGO_BIN_EXE_mustr"),
+            agents.join("review.lock").display()
+        ),
+    );
+    cli.cmd()
+        .env("PATH", path)
+        .args(["agent", "open", "-p", "proj", "-w", "tb-1", "--track"])
+        .assert()
+        .success();
+
+    let left: Vec<_> = std::fs::read_dir(&agents)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left, ["review.toml"]);
 }
 
 #[test]

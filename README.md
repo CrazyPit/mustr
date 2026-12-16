@@ -376,14 +376,24 @@ open macos/build/mustr.app
 | `⌘N` · `⇧⌘N` · `⇧⌘O` | new workspace · new project · add a source folder |
 | `⌘1`…`⌘9` · `⌥⌘↑` `⌥⌘↓` | go to a workspace · previous / next |
 | `⌘J` | next workspace that waits for you or has finished |
-| `⌘↩` · `⌘W` · `⌘T` | open the agent · stop it · add another agent |
+| `⌘↩` · `⌘W` · `⌘T` | open the agent · close it · add another agent |
+| `⇧⌘]` · `⌘B` · `⌘,` | next agent · toggle the sidebar · settings |
 
 The dot shows what the agent is doing: blue works, orange waits for you, green
 finished while you were elsewhere. Claude reports this through hooks that
 `mustr agent open --track` passes for that session only; your settings files are
 not touched. Codex and Cursor show only whether they run.
 
-Terminals are rendered by libghostty and read your Ghostty config. Agents
+The tabs are the workspace's agents, and the buttons on the right add one. Drag a
+tab to move it: the order is kept in the agent records (`agents/<name>.toml`), so
+`mustr agent ls` follows it. A tab's menu renames or closes its agent and copies its id.
+
+Settings hold the theme, and whether going to a workspace or a tab starts its agent.
+Claude follows the theme (`"theme": "auto"`, for that session only), unless your own
+Claude theme is a special one.
+
+Terminals are rendered by libghostty and read your Ghostty config, except for the
+colours, which come from the theme. Agents
 live inside the app: closing or hiding the window leaves them running, quitting
 stops them, so `⌘Q` offers to hide first. Stopped sessions resume the next time
 you open them.

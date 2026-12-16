@@ -9,6 +9,8 @@ struct Agent: Codable, Equatable {
     let id: String
     let slug: String
     let kind: String
+    /// The agent's own session, once it has one.
+    let sessionId: String?
     /// The live pid holding the agent, wherever it was started.
     let pid: Int32?
     let activity: Activity?

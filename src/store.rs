@@ -95,11 +95,12 @@ impl Store {
             .join(format!("{slug}.lock"))
     }
 
-    /// Path to an agent's last reported activity (see [`crate::activity`]).
-    pub fn agent_state_path(&self, project: &str, dir: &str, ws: &str, slug: &str) -> PathBuf {
+    /// Path to an agent's last reported activity (see [`crate::activity`]). Named
+    /// by id: a running agent keeps writing here after it is renamed.
+    pub fn agent_state_path(&self, project: &str, dir: &str, ws: &str, id: &str) -> PathBuf {
         self.workspace_path(project, dir, ws)
             .join("agents")
-            .join(format!("{slug}.state"))
+            .join(format!("{id}.state"))
     }
 
     /// Creates the root and `projects/` directory if missing. Idempotent.

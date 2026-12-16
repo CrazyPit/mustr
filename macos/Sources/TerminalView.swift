@@ -61,6 +61,9 @@ final class TerminalView: NSView, NSTextInputClient {
         guard surface != nil else { return nil }
 
         registerForDraggedTypes([.fileURL, .string])
+        themeChanged()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(themeChanged), name: Settings.themeChanged, object: nil)
         updateTrackingAreas()
         resize()
     }
@@ -105,17 +108,25 @@ final class TerminalView: NSView, NSTextInputClient {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         let center = NotificationCenter.default
-        center.removeObserver(self)
+        let names = [
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification, NSWindow.didChangeScreenNotification,
+        ]
+        for name in names { center.removeObserver(self, name: name, object: nil) }
         if let window {
-            for name in [
-                NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
-                NSWindow.didResignKeyNotification, NSWindow.didChangeScreenNotification,
-            ] {
+            for name in names {
                 center.addObserver(self, selector: #selector(windowChanged), name: name, object: window)
             }
             viewDidChangeBackingProperties()
         }
         windowChanged()
+    }
+
+    /// The colours come with the configuration; this tells programs that asked to
+    /// be told, so they can redraw in a matching scheme.
+    @objc private func themeChanged() {
+        guard let surface else { return }
+        ghostty_surface_set_color_scheme(surface, GhosttyRuntime.scheme(Settings.theme))
     }
 
     /// A terminal that is not on screen keeps running but stops drawing.

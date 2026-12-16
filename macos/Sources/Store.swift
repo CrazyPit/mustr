@@ -16,8 +16,12 @@ final class SnapshotStore {
     private var waiters: [() -> Void] = []
     private var projectsPath = ""
 
-    func start() {
-        refresh { [weak self] in self?.watch() }
+    /// `then` runs once the first snapshot is there.
+    func start(then: @escaping () -> Void) {
+        refresh { [weak self] in
+            self?.watch()
+            then()
+        }
     }
 
     /// Reloads. Requests that arrive while one is running collapse into one more.
