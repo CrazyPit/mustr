@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::order::{Arranged, arrange};
 use crate::slug::slugify;
 use crate::store::{Store, atomic_write, now_rfc3339};
 
@@ -23,6 +24,19 @@ pub struct Project {
     /// shows the two as one. Set with [`set_single_workspace`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_workspace: bool,
+    /// Place among the projects once the user arranged them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+}
+
+impl Arranged for Project {
+    const KIND: &'static str = "project";
+    fn slug(&self) -> &str {
+        &self.slug
+    }
+    fn place(&mut self) -> &mut Option<u32> {
+        &mut self.order
+    }
 }
 
 /// Creates a project. `input` is slugified into the folder name. Errors if
@@ -47,13 +61,14 @@ pub fn add(store: &Store, input: &str) -> Result<Project> {
         slug,
         created_at: now_rfc3339(),
         single_workspace: false,
+        order: None,
     };
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
     write_manifest(store, &project)?;
     Ok(project)
 }
 
-/// Lists projects sorted by slug. Folders without a `project.toml` are ignored.
+/// Lists projects in the user's order (see [`reorder`]), then by slug. Folders without a `project.toml` are ignored.
 pub fn list(store: &Store) -> Result<Vec<Project>> {
     let dir = store.projects_dir();
     let entries = match std::fs::read_dir(&dir) {
@@ -72,8 +87,20 @@ pub fn list(store: &Store) -> Result<Vec<Project>> {
             projects.push(read_manifest(store, &slug)?);
         }
     }
-    projects.sort_by(|a, b| a.slug.cmp(&b.slug));
+    projects.sort_by(|a, b| {
+        let place = |p: &Project| p.order.unwrap_or(u32::MAX);
+        (place(a), &a.slug).cmp(&(place(b), &b.slug))
+    });
     Ok(projects)
+}
+
+/// Arranges projects: `slugs` come first, in this order, and any project it
+/// leaves out keeps its place behind them.
+pub fn reorder(store: &Store, slugs: &[String]) -> Result<()> {
+    for project in arrange(list(store)?, slugs)? {
+        write_manifest(store, &project)?;
+    }
+    Ok(())
 }
 
 /// Removes a project by slug.
@@ -248,6 +275,40 @@ mod tests {
 
         let slugs: Vec<_> = list(&store).unwrap().into_iter().map(|p| p.slug).collect();
         assert_eq!(slugs, vec!["alpha", "mango", "zebra"]);
+    }
+
+    #[test]
+    fn projects_keep_the_order_they_are_put_in() {
+        let (_tmp, store) = store();
+        for name in ["a", "b", "c"] {
+            add(&store, name).unwrap();
+        }
+        let slugs = || -> Vec<String> {
+            let all = list(&store).unwrap().into_iter();
+            all.map(|p| p.slug).collect()
+        };
+        let put = |order: &[&str]| {
+            let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            reorder(&store, &order)
+        };
+        put(&["c", "a", "b"]).unwrap();
+        assert_eq!(slugs(), ["c", "a", "b"]);
+
+        // New ones go last, and a rename moves nothing.
+        add(&store, "0-new").unwrap();
+        rename(&store, "a", "z").unwrap();
+        assert_eq!(slugs(), ["c", "z", "b", "0-new"]);
+        put(&["b"]).unwrap();
+        assert_eq!(slugs(), ["b", "c", "z", "0-new"]);
+
+        assert!(matches!(
+            put(&["z", "ghost"]),
+            Err(Error::NotFound {
+                kind: "project",
+                ..
+            })
+        ));
+        assert_eq!(slugs(), ["b", "c", "z", "0-new"]);
     }
 
     #[test]

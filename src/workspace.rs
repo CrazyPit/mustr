@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::mount;
+use crate::order::{Arranged, arrange};
 use crate::project;
 use crate::slug::slugify;
 use crate::store::{Store, atomic_write, now_rfc3339};
@@ -30,6 +31,19 @@ pub struct Workspace {
     /// Optional free-text description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Place among the project's workspaces once the user arranged them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+}
+
+impl Arranged for Workspace {
+    const KIND: &'static str = "workspace";
+    fn slug(&self) -> &str {
+        &self.slug
+    }
+    fn place(&mut self) -> &mut Option<u32> {
+        &mut self.order
+    }
 }
 
 /// Subfolders created inside every workspace: `src` (worktrees + symlinks),
@@ -100,6 +114,7 @@ pub fn add(
         trashed: false,
         created_at: now_rfc3339(),
         description,
+        order: None,
     };
     std::fs::create_dir_all(&path).map_err(|e| Error::io(&path, e))?;
     write_manifest(&path, &ws)?;
@@ -227,10 +242,22 @@ pub fn rename(
     Ok(ws)
 }
 
-/// Lists a project's workspaces by slug, without those in the trash.
+/// Lists a project's workspaces in the user's order (see [`reorder`]), then by
+/// slug, without those in the trash.
 pub fn list(store: &Store, project: &str) -> Result<Vec<Workspace>> {
     project::ensure_exists(store, project)?;
-    list_in(&store.workspaces_dir(project), false)
+    let mut workspaces = list_in(&store.workspaces_dir(project), false)?;
+    workspaces.sort_by_key(|w| w.order.unwrap_or(u32::MAX)); // stable
+    Ok(workspaces)
+}
+
+/// Arranges a project's workspaces: `slugs` come first, in this order, and any
+/// workspace it leaves out keeps its place behind them.
+pub fn reorder(store: &Store, project: &str, slugs: &[String]) -> Result<()> {
+    for ws in arrange(list(store, project)?, slugs)? {
+        write_manifest(&store.workspace_path(project, &ws.slug), &ws)?;
+    }
+    Ok(())
 }
 
 /// Lists the workspaces in the trash by slug.
@@ -458,6 +485,37 @@ mod tests {
 
         project::set_single_workspace(&store, "proj", false).unwrap();
         add_ws(&store, "x");
+    }
+
+    #[test]
+    fn workspaces_keep_the_order_they_are_put_in() {
+        let (_tmp, store) = project_store();
+        for slug in ["a", "b", "c"] {
+            add_ws(&store, slug);
+        }
+        let put = |order: &[&str]| {
+            let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            reorder(&store, "proj", &order)
+        };
+        put(&["c", "a", "b"]).unwrap();
+        assert_eq!(slugs(&store), ["c", "a", "b"]);
+
+        // New ones go last; one that comes back from the trash finds its place.
+        add_ws(&store, "0-new");
+        trash(&store, "proj", "a").unwrap();
+        assert_eq!(slugs(&store), ["c", "b", "0-new"]);
+        restore(&store, "proj", "a").unwrap();
+        assert_eq!(slugs(&store), ["c", "a", "b", "0-new"]);
+
+        assert!(missing(put(&["b", "ghost"])));
+        assert!(matches!(
+            reorder(&store, "ghost", &[]),
+            Err(Error::NotFound {
+                kind: "project",
+                ..
+            })
+        ));
+        assert_eq!(slugs(&store), ["c", "a", "b", "0-new"]);
     }
 
     #[test]

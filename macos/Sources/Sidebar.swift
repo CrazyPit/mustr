@@ -43,6 +43,8 @@ enum SidebarRow: Equatable {
 final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((String) -> Void)?
     var onNewWorkspace: ((_ project: String) -> Void)?
+    /// Rows that can change places with each other, in their new order.
+    var onArrange: (([SidebarRow]) -> Void)?
     /// Fills the context menu for a row id.
     var menuFor: ((SidebarRow) -> [NSMenuItem])?
 
@@ -62,6 +64,10 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         table.dataSource = self
         table.delegate = self
         table.refusesFirstResponder = true  // typing always belongs to the terminal
+        table.registerForDraggedTypes([Self.dragged])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
+        table.draggingDestinationFeedbackStyle = .regular
         table.menu = NSMenu()
         table.menu!.delegate = self
         table.menu!.autoenablesItems = false
@@ -146,8 +152,70 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
+    // MARK: Dragging
+
+    private static let dragged = NSPasteboard.PasteboardType("dev.mustr.sidebar-row")
+
+    /// Where a row may go: each slot is the index of the row that would follow it.
+    /// A project moves among projects, with its workspaces. Any other row stays
+    /// between the headers around it: a workspace in its project, and a project that
+    /// is one workspace among its like, above the first header.
+    private func slots(for row: Int) -> [Int] {
+        let headers = rows.indices.filter { if case .project = rows[$0] { return true } else { return false } }
+        if headers.contains(row) { return headers + [rows.count] }
+        return Array((headers.last { $0 < row } ?? -1) + 1...(headers.first { $0 > row } ?? rows.count))
+    }
+
+    func tableView(_ t: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard slots(for: row).count > 2 else { return nil }  // nowhere to go
+        let item = NSPasteboardItem()
+        item.setString(rows[row].id, forType: Self.dragged)
+        return item
+    }
+
+    private func draggedRow(_ info: NSDraggingInfo) -> Int? {
+        guard info.draggingSource as? NSTableView === table,
+            let id = info.draggingPasteboard.string(forType: Self.dragged)
+        else { return nil }
+        return rows.firstIndex { $0.id == id }
+    }
+
+    func tableView(
+        _ t: NSTableView, validateDrop info: NSDraggingInfo, proposedRow: Int,
+        proposedDropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard let row = draggedRow(info) else { return [] }
+        // Wherever the mouse is, the nearest slot takes it.
+        let y = t.convert(info.draggingLocation, from: nil).y
+        let distance = { (slot: Int) -> CGFloat in
+            abs(y - (slot < self.rows.count ? t.rect(ofRow: slot).minY : t.rect(ofRow: slot - 1).maxY))
+        }
+        let slot = slots(for: row).min { distance($0) < distance($1) }!
+        t.setDropRow(slot, dropOperation: .above)
+        return .move
+    }
+
+    func tableView(
+        _ t: NSTableView, acceptDrop info: NSDraggingInfo, row slot: Int, dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard let row = draggedRow(info) else { return false }
+        let slots = slots(for: row)
+        // What lies between two slots moves as one: a project takes its workspaces along.
+        guard let from = slots.firstIndex(of: row), var to = slots.firstIndex(of: slot) else { return false }
+        var parts = zip(slots, slots.dropFirst()).map { Array(rows[$0..<$1]) }
+        let part = parts.remove(at: from)
+        if to > from { to -= 1 }
+        guard to != from else { return false }
+        parts.insert(part, at: to)
+        let selected = rows.indices.contains(t.selectedRow) ? rows[t.selectedRow].id : nil
+        show(rows[..<slots[0]] + parts.flatMap { $0 } + rows[slots.last!...], selected: selected)
+        onArrange?(parts.map { $0[0] })
+        return true
+    }
+
     #if DEBUG
         var debugRows: [SidebarRow] { rows }
+        var debugTable: NSTableView { table }
     #endif
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -215,6 +283,12 @@ private final class ProjectCell: NSTableCellView {
     }
 
     @objc private func tapped() { onAdd?() }
+
+    /// The label would keep the table from dragging the row by its name.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit == label ? self : hit
+    }
 }
 
 private final class WorkspaceCell: NSTableCellView {
@@ -272,6 +346,9 @@ private final class WorkspaceCell: NSTableCellView {
     }
 
     override func viewDidChangeEffectiveAppearance() { paint() }
+
+    /// The labels would keep the table from dragging the row by its name.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     private func paint() {
         effectiveAppearance.performAsCurrentDrawingAppearance {

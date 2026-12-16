@@ -108,6 +108,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
         sidebar.onSelect = { [weak self] in self?.select($0) }
         sidebar.onNewWorkspace = { [weak self] in self?.askNewWorkspace(project: $0) }
+        sidebar.onArrange = { [weak self] in self?.arrange($0) }
         sidebar.menuFor = { [weak self] in self?.contextMenu(for: $0) ?? [] }
         notifier.onOpen = { [weak self] id in
             self?.showWindow(nil)
@@ -554,8 +555,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let (project, ws) = current else { return }
         var args = ws.target(in: project.slug)
         args["agents"] = ids.compactMap { id in ws.agents.first { $0.id == id }?.slug }
-        Mustr.shared.call("reorder_agents", args) { [weak self] error in
-            // Nothing changed on disk then, so put the tabs back.
+        saveOrder("reorder_agents", args)
+    }
+
+    /// Saves the order the user sees already.
+    private func saveOrder(_ op: String, _ args: [String: Any]) {
+        Mustr.shared.call(op, args) { [weak self] error in
+            // Nothing changed on disk then, so put everything back.
             if let error {
                 self?.show(error)
                 self?.render()
@@ -733,6 +739,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: Projects
 
+    /// Saves the new order of rows that changed places in the sidebar: projects, or
+    /// the workspaces of one.
+    private func arrange(_ rows: [SidebarRow]) {
+        var moved: [String] = []
+        for row in rows {
+            switch row {
+            case .project(let slug): moved.append(slug)
+            case .workspace(let id, _, _, _, _):
+                guard let (project, _) = store.snapshot.find(id) else { return }
+                if project.only == nil {
+                    let slugs = rows.compactMap { store.snapshot.find($0.id)?.1.slug }
+                    return saveOrder("reorder_workspaces", ["project": project.slug, "workspaces": slugs])
+                }
+                moved.append(project.slug)
+            }
+        }
+        // The sidebar shows two groups of projects. The moved one is arranged within
+        // the places it had, so that the other stays as it is.
+        var next = moved.makeIterator()
+        let all = store.snapshot.projects.map { moved.contains($0.slug) ? next.next()! : $0.slug }
+        saveOrder("reorder_projects", ["projects": all])
+    }
+
     @objc func newProject(_ sender: Any?) {
         prompt("New project", fields: [("Name", "webapp", "")], button: "Create") { [weak self] values, done in
             Mustr.shared.call("add_project", ["name": values[0]]) { error in
@@ -906,6 +935,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             current?.workspace.agents.first { $0.slug == slug }.map { tabMenu(for: $0.id) } ?? []
         }
         var debugRows: [SidebarRow] { sidebar.debugRows }
+        var debugSidebar: Sidebar { sidebar }
         func debugRowMenu(_ row: SidebarRow) -> [NSMenuItem] { contextMenu(for: row) }
         func debugStatus() -> String {
             ordered.map { "\($0.workspace.slug)=\(status(of: $0.workspace))" }.joined(separator: " ")

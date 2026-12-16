@@ -406,6 +406,10 @@ A project of one workspace can be shown as just that: right-click the project an
 choose Single Workspace. It moves to the top of the sidebar as a single entry under
 the project's name; the same item in its menu turns the mode off.
 
+Drag projects and workspaces in the sidebar to arrange them. A workspace stays in its
+project. The order is kept in `project.toml` and `workspace.toml`, so `mustr project ls`
+and `mustr w ls` follow it; new ones go last.
+
 Settings hold the theme, and whether going to a workspace or a tab starts its agent.
 Claude follows the theme (`"theme": "auto"`, for that session only), unless your own
 Claude theme is a special one.

@@ -13,6 +13,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
+use crate::order::{Arranged, arrange};
 use crate::slug::slugify;
 use crate::store::{Store, atomic_write, now_rfc3339};
 
@@ -63,6 +64,16 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
     pub created_at: String,
+}
+
+impl Arranged for Agent {
+    const KIND: &'static str = "agent";
+    fn slug(&self) -> &str {
+        &self.slug
+    }
+    fn place(&mut self) -> &mut Option<u32> {
+        &mut self.order
+    }
 }
 
 /// Loads the agent record for `slug`, creating it (kind `kind`, no session yet)
@@ -213,23 +224,9 @@ pub fn find(store: &Store, project: &str, workspace: &str, id: &str) -> Result<O
 /// Arranges a workspace's agents: `slugs` come first, in this order, and any
 /// agent it leaves out keeps its place behind them.
 pub fn reorder(store: &Store, project: &str, workspace: &str, slugs: &[String]) -> Result<()> {
-    let mut agents = list(store, project, workspace)?;
-    for slug in slugs {
-        if !agents.iter().any(|a| &a.slug == slug) {
-            return Err(Error::NotFound {
-                kind: "agent",
-                slug: slug.clone(),
-            });
-        }
-    }
-    let place = |a: &Agent| slugs.iter().position(|s| s == &a.slug);
-    agents.sort_by_key(|a| place(a).unwrap_or(usize::MAX)); // stable
-    for (i, mut a) in (0u32..).zip(agents) {
-        if a.order != Some(i) {
-            a.order = Some(i);
-            let path = store.agent_manifest_path(project, workspace, &a.slug);
-            write_record(&path, &a)?;
-        }
+    for agent in arrange(list(store, project, workspace)?, slugs)? {
+        let path = store.agent_manifest_path(project, workspace, &agent.slug);
+        write_record(&path, &agent)?;
     }
     Ok(())
 }

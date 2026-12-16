@@ -105,14 +105,8 @@
                 })
             case "rowmenu":  // rowmenu <project header or workspace name> [<item>]
                 let p = arg.split(separator: " ", maxSplits: 1).map(String.init)
-                let row = main.debugRows.first {
-                    switch $0 {
-                    case .project(let slug): return "[\(slug)]" == p[0]
-                    case .workspace(_, let name, _, _, _): return name == p[0]
-                    }
-                }
-                guard let row else { return print("no row \(p[0])") }
-                let items = main.debugRowMenu(row)
+                guard let row = index(p[0], main) else { return print("no row \(p[0])") }
+                let items = main.debugRowMenu(main.debugRows[row])
                 if p.count == 1 {
                     print("menu:", items.map {
                         $0.isSeparatorItem
@@ -121,6 +115,35 @@
                 } else if let item = items.first(where: { $0.title == p[1] }), item.isEnabled {
                     NSApp.sendAction(item.action!, to: item.target, from: item)
                 }
+            case "move":  // move <row> <row>|end [<file>]: drops the first above the second
+                let p = arg.split(separator: " ").map(String.init)
+                let table = main.debugSidebar.debugTable
+                let from = index(p[0], main)!
+                let to = p[1] == "end" ? main.debugRows.count : index(p[1], main)!
+                let y = to < table.numberOfRows ? table.rect(ofRow: to).minY : table.rect(ofRow: to - 1).maxY
+                guard let item = main.debugSidebar.tableView(table, pasteboardWriterForRow: from) else {
+                    return print("\(p[0]) cannot be dragged")
+                }
+                let info = FakeDrag(item, over: table, at: NSPoint(x: 60, y: y + 3))
+                _ = table.draggingEntered(info)
+                let operation = table.draggingUpdated(info)
+                if p.count > 2 {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    shot(p[2], main.window!)
+                }
+                let done = operation == .move && table.prepareForDragOperation(info) && table.performDragOperation(info)
+                if table.responds(to: #selector(NSDraggingDestination.concludeDragOperation)) {
+                    table.concludeDragOperation(info)
+                }
+                print("move \(arg): \(done)")
+            case "grab":  // grab <row>: whether it can be pulled with the mouse at any point
+                let table = main.debugSidebar.debugTable
+                let row = index(arg, main)!
+                let rect = table.rect(ofRow: row).insetBy(dx: 12, dy: 2)
+                let stuck = stride(from: rect.minX, to: rect.maxX, by: 4).flatMap { x in
+                    stride(from: rect.minY, to: rect.maxY, by: 4).map { NSPoint(x: x, y: $0) }
+                }.filter { !table.canDragRows(with: [row], at: $0) }
+                print("grab \(arg): \(stuck.isEmpty ? "everywhere" : "not at \(stuck)")")
             case "valid":  // valid <action>: whether the main menu offers it
                 let item = NSMenuItem(title: "", action: NSSelectorFromString(arg + ":"), keyEquivalent: "")
                 print("\(arg):", main.validateMenuItem(item))
@@ -161,6 +184,16 @@
             case "switch": print(await switching(main))
             case "quit": exit(0)
             default: print("unknown command: \(line)")
+            }
+        }
+
+        @MainActor
+        private static func index(_ name: String, _ main: MainWindowController) -> Int? {
+            main.debugRows.firstIndex {
+                switch $0 {
+                case .project(let slug): return "[\(slug)]" == name
+                case .workspace(_, let shown, _, _, _): return shown == name
+                }
             }
         }
 
@@ -288,5 +321,36 @@
             try? data?.write(to: URL(fileURLWithPath: path))
             print("shot \(path)")
         }
+    }
+
+    /// A drag over a table from the table itself. A real one needs a real mouse.
+    private final class FakeDrag: NSObject, NSDraggingInfo {
+        let draggingPasteboard = NSPasteboard.withUniqueName()
+        let draggingSource: Any?
+        let draggingLocation: NSPoint
+        let draggingDestinationWindow: NSWindow?
+
+        init(_ item: NSPasteboardWriting, over table: NSTableView, at point: NSPoint) {
+            draggingPasteboard.writeObjects([item])
+            draggingSource = table
+            draggingLocation = table.convert(point, to: nil)
+            draggingDestinationWindow = table.window
+        }
+
+        let draggingSourceOperationMask: NSDragOperation = .move
+        var draggedImageLocation: NSPoint { draggingLocation }
+        let draggedImage: NSImage? = nil
+        let draggingSequenceNumber = 1
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        let springLoadingHighlight: NSSpringLoadingHighlight = .none
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(
+            options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+            searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+            using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {}
     }
 #endif

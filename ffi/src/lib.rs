@@ -45,6 +45,15 @@ enum Request {
         project: String,
         on: bool,
     },
+    /// Arranges the projects, given all their slugs.
+    ReorderProjects {
+        projects: Vec<String>,
+    },
+    /// Arranges a project's workspaces, given all their slugs.
+    ReorderWorkspaces {
+        project: String,
+        workspaces: Vec<String>,
+    },
     AddSource {
         project: String,
         path: String,
@@ -162,6 +171,17 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
         }
         Request::SetSingleWorkspace { project, on } => {
             project::set_single_workspace(store, &project, on).map_err(text)?;
+            Ok(Value::Null)
+        }
+        Request::ReorderProjects { projects } => {
+            project::reorder(store, &projects).map_err(text)?;
+            Ok(Value::Null)
+        }
+        Request::ReorderWorkspaces {
+            project,
+            workspaces,
+        } => {
+            workspace::reorder(store, &project, &workspaces).map_err(text)?;
             Ok(Value::Null)
         }
         Request::AddSource { project, path } => {
@@ -541,6 +561,24 @@ mod tests {
         root.ok(single(false));
         assert_eq!(shown(), false);
         root.ok(add("y"));
+    }
+
+    #[test]
+    fn projects_and_workspaces_can_be_arranged() {
+        let root = Root::new();
+        for p in ["p", "q"] {
+            root.ok(json!({"op": "add_project", "name": p}));
+        }
+        for w in ["x", "y"] {
+            root.ok(json!({"op": "add_workspace", "project": "p", "name": w, "agent": "claude"}));
+        }
+        root.ok(json!({"op": "reorder_projects", "projects": ["q", "p"]}));
+        root.ok(json!({"op": "reorder_workspaces", "project": "p", "workspaces": ["y", "x"]}));
+        let snap = root.ok(json!({"op": "snapshot"}));
+        assert_eq!(snap["projects"][0]["slug"], "q");
+        assert_eq!(snap["projects"][1]["workspaces"][0]["slug"], "y");
+        root.err(json!({"op": "reorder_projects", "projects": ["ghost"]}));
+        root.err(json!({"op": "reorder_workspaces", "project": "p", "workspaces": ["ghost"]}));
     }
 
     #[test]
