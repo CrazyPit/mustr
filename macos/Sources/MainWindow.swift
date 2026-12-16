@@ -181,15 +181,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func status(of ws: Workspace) -> Status { ws.agents.map(status(of:)).min() ?? .stopped }
 
-    /// As the sidebar shows them. Projects that are one workspace have no header, so
-    /// they go first: further down they would seem to belong to the project above.
-    private var projects: [Project] {
-        let all = store.snapshot.projects
-        return all.filter { $0.only != nil } + all.filter { $0.only == nil }
-    }
-
     private var ordered: [(project: Project, workspace: Workspace)] {
-        projects.flatMap { p in p.workspaces.map { (p, $0) } }
+        store.snapshot.projects.flatMap { p in p.workspaces.map { (p, $0) } }
     }
 
     private func isOnScreen(_ agent: Agent, in ws: Workspace) -> Bool {
@@ -247,7 +240,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if current == nil { selected = ordered.first?.workspace.id }
         var rows: [SidebarRow] = []
         var index = 0
-        for p in projects {
+        for p in store.snapshot.projects {
             if p.only == nil { rows.append(.project(p.slug)) }
             for ws in p.workspaces {
                 index += 1
@@ -259,7 +252,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     .workspace(
                         id: ws.id, name: p.path(to: ws).last!, detail: ws.description ?? (kinds.isEmpty ? "No agent yet" : kinds),
                         status: status(of: ws),
-                        index: index))
+                        index: index, only: p.only != nil))
             }
         }
         sidebar.show(rows, selected: selected)
@@ -742,24 +735,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Saves the new order of rows that changed places in the sidebar: projects, or
     /// the workspaces of one.
     private func arrange(_ rows: [SidebarRow]) {
-        var moved: [String] = []
-        for row in rows {
-            switch row {
-            case .project(let slug): moved.append(slug)
-            case .workspace(let id, _, _, _, _):
-                guard let (project, _) = store.snapshot.find(id) else { return }
-                if project.only == nil {
-                    let slugs = rows.compactMap { store.snapshot.find($0.id)?.1.slug }
-                    return saveOrder("reorder_workspaces", ["project": project.slug, "workspaces": slugs])
-                }
-                moved.append(project.slug)
-            }
+        let found = rows.compactMap { store.snapshot.find($0.id) }
+        if let project = found.first?.0, rows.allSatisfy({ !$0.isProject }) {
+            let slugs = found.map(\.1.slug)
+            return saveOrder("reorder_workspaces", ["project": project.slug, "workspaces": slugs])
         }
-        // The sidebar shows two groups of projects. The moved one is arranged within
-        // the places it had, so that the other stays as it is.
-        var next = moved.makeIterator()
-        let all = store.snapshot.projects.map { moved.contains($0.slug) ? next.next()! : $0.slug }
-        saveOrder("reorder_projects", ["projects": all])
+        let slugs = rows.compactMap { row -> String? in
+            if case .project(let slug) = row { return slug }
+            return store.snapshot.find(row.id)?.0.slug
+        }
+        saveOrder("reorder_projects", ["projects": slugs])
     }
 
     @objc func newProject(_ sender: Any?) {
@@ -814,7 +799,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 .separator(),
                 singleItem(project),
             ]
-        case .workspace(let id, _, _, _, _):
+        case .gap: return []
+        case .workspace(let id, _, _, _, _, _):
             guard let (project, ws) = store.snapshot.find(id) else { return [] }
             // Every command acts on the selected workspace, so select it first.
             func on(_ title: String, _ action: @escaping (MainWindowController) -> (Any?) -> Void) -> NSMenuItem {

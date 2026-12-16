@@ -28,12 +28,27 @@ enum Status: Int, Comparable {
 
 enum SidebarRow: Equatable {
     case project(String)
-    case workspace(id: String, name: String, detail: String, status: Status, index: Int)
+    /// `only`: it is shown as its project, which has no header then.
+    case workspace(id: String, name: String, detail: String, status: Status, index: Int, only: Bool)
+    /// Parts a project without a header from the one above.
+    case gap(before: String)
 
     var id: String {
         switch self {
         case .project(let slug): return "project/" + slug
-        case .workspace(let id, _, _, _, _): return id
+        case .workspace(let id, _, _, _, _, _): return id
+        case .gap(let id): return "gap/" + id
+        }
+    }
+
+    var isGap: Bool { if case .gap = self { return true } else { return false } }
+
+    /// Whether a project begins here.
+    var isProject: Bool {
+        switch self {
+        case .project: return true
+        case .workspace(_, _, _, _, _, let only): return only
+        case .gap: return false
         }
     }
 }
@@ -93,9 +108,19 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         table.enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
     }
 
-    func show(_ new: [SidebarRow], selected: String?) {
+    func show(_ content: [SidebarRow], selected: String?) {
         updating = true
         defer { updating = false }
+        var new: [SidebarRow] = []
+        for row in content {
+            // Projects without a header line up closely among themselves.
+            if case .workspace(let id, _, _, _, _, true) = row, let last = new.last,
+                { if case .workspace(_, _, _, _, _, true) = last { return false } else { return true } }()
+            {
+                new.append(.gap(before: id))
+            }
+            new.append(row)
+        }
         if new.map(\.id) == rows.map(\.id) {
             let changed = IndexSet(new.indices.filter { new[$0] != rows[$0] })
             rows = new
@@ -118,8 +143,11 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ t: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { SelectionRow() }
 
     func tableView(_ t: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .project = rows[row] { return 30 }
-        return 42
+        switch rows[row] {
+        case .project: return 30
+        case .workspace: return 42
+        case .gap: return 14
+        }
     }
 
     func tableView(_ t: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -145,7 +173,8 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
             let view = cell(ProjectCell.self)
             view.show(slug) { [weak self] in self?.onNewWorkspace?(slug) }
             return view
-        case .workspace(_, let name, let detail, let status, let index):
+        case .gap: return nil
+        case .workspace(_, let name, let detail, let status, let index, _):
             let view = cell(WorkspaceCell.self)
             view.show(name: name, detail: detail, status: status, index: index)
             return view
@@ -157,17 +186,20 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
     private static let dragged = NSPasteboard.PasteboardType("dev.mustr.sidebar-row")
 
     /// Where a row may go: each slot is the index of the row that would follow it.
-    /// A project moves among projects, with its workspaces. Any other row stays
-    /// between the headers around it: a workspace in its project, and a project that
-    /// is one workspace among its like, above the first header.
+    /// Projects change places with their workspaces, and a workspace stays in its
+    /// project.
     private func slots(for row: Int) -> [Int] {
-        let headers = rows.indices.filter { if case .project = rows[$0] { return true } else { return false } }
-        if headers.contains(row) { return headers + [rows.count] }
-        return Array((headers.last { $0 < row } ?? -1) + 1...(headers.first { $0 > row } ?? rows.count))
+        let projects = rows.indices.filter { rows[$0].isProject }.map(start) + [rows.count]
+        if rows[row].isProject { return projects }
+        let first = rows[..<row].lastIndex { $0.isProject }! + 1
+        return Array(first...projects.first { $0 > row }!)
     }
 
+    /// Where the row begins, with the gap above it.
+    private func start(of row: Int) -> Int { row > 0 && rows[row - 1].isGap ? row - 1 : row }
+
     func tableView(_ t: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard slots(for: row).count > 2 else { return nil }  // nowhere to go
+        guard !rows[row].isGap, slots(for: row).count > 2 else { return nil }  // nowhere to go
         let item = NSPasteboardItem()
         item.setString(rows[row].id, forType: Self.dragged)
         return item
@@ -201,14 +233,15 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
         guard let row = draggedRow(info) else { return false }
         let slots = slots(for: row)
         // What lies between two slots moves as one: a project takes its workspaces along.
-        guard let from = slots.firstIndex(of: row), var to = slots.firstIndex(of: slot) else { return false }
-        var parts = zip(slots, slots.dropFirst()).map { Array(rows[$0..<$1]) }
+        guard let from = slots.firstIndex(of: start(of: row)), var to = slots.firstIndex(of: slot) else { return false }
+        var parts = zip(slots, slots.dropFirst()).map { rows[$0..<$1].filter { !$0.isGap } }
         let part = parts.remove(at: from)
         if to > from { to -= 1 }
         guard to != from else { return false }
         parts.insert(part, at: to)
         let selected = rows.indices.contains(t.selectedRow) ? rows[t.selectedRow].id : nil
-        show(rows[..<slots[0]] + parts.flatMap { $0 } + rows[slots.last!...], selected: selected)
+        let all = rows[..<slots[0]] + parts.flatMap { $0 } + rows[slots.last!...]
+        show(all.filter { !$0.isGap }, selected: selected)
         onArrange?(parts.map { $0[0] })
         return true
     }

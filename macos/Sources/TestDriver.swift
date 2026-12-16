@@ -100,7 +100,8 @@
                 print("rows:", main.debugRows.map { row -> String in
                     switch row {
                     case .project(let slug): return "[\(slug)]"
-                    case .workspace(_, let name, _, _, let index): return "\(index) \(name)"
+                    case .workspace(_, let name, _, _, let index, _): return "\(index) \(name)"
+                    case .gap: return "—"
                     }
                 })
             case "rowmenu":  // rowmenu <project header or workspace name> [<item>]
@@ -192,7 +193,8 @@
             main.debugRows.firstIndex {
                 switch $0 {
                 case .project(let slug): return "[\(slug)]" == name
-                case .workspace(_, let shown, _, _, _): return shown == name
+                case .workspace(_, let shown, _, _, _, _): return shown == name
+                case .gap: return false
                 }
             }
         }

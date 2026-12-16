@@ -403,8 +403,8 @@ Agents are looked up on `PATH`, then where their installers put them: `~/.local/
 inside the Codex app, and among the Cursor app's data.
 
 A project of one workspace can be shown as just that: right-click the project and
-choose Single Workspace. It moves to the top of the sidebar as a single entry under
-the project's name; the same item in its menu turns the mode off.
+choose Single Workspace. It becomes a single entry under the project's name; the same
+item in its menu turns the mode off.
 
 Drag projects and workspaces in the sidebar to arrange them. A workspace stays in its
 project. The order is kept in `project.toml` and `workspace.toml`, so `mustr project ls`
