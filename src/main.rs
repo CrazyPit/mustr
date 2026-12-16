@@ -2,6 +2,7 @@ use std::error::Error;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use owo_colors::{OwoColorize, Stream};
@@ -740,28 +741,50 @@ fn find_program(kind: AgentKind) -> Result<PathBuf, String> {
     )
 }
 
-/// Creates a fresh empty cursor chat and returns its id.
+/// Creates a fresh empty cursor chat and returns its id. `create-chat` may print
+/// the id and then never exit, so the id is all this waits for.
 fn cursor_create_chat(
     exe: &std::path::Path,
     cwd: &std::path::Path,
 ) -> Result<String, Box<dyn Error>> {
-    let out = std::process::Command::new(exe)
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(exe)
         .arg("create-chat")
         .current_dir(cwd)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("failed to run cursor-agent: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "cursor-agent create-chat failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )
-        .into());
+    let out = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let lines = std::io::BufReader::new(out).lines().map_while(Result::ok);
+        // Anything with spaces is a message.
+        let id = lines
+            .map(|l| l.trim().to_string())
+            .find(|l| !l.is_empty() && !l.contains(char::is_whitespace));
+        let _ = tx.send(id);
+    });
+    let id = rx.recv_timeout(Duration::from_secs(30));
+    // Let it finish by itself if it does.
+    let end = Instant::now() + Duration::from_millis(300);
+    let mut status = child.try_wait()?;
+    while status.is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+        status = child.try_wait()?;
     }
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if id.is_empty() {
-        return Err("cursor-agent create-chat returned no id".into());
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    Ok(id)
+    match (id, status) {
+        (_, Some(status)) if !status.success() => {
+            Err(format!("cursor-agent create-chat failed ({status})").into())
+        }
+        (Ok(Some(id)), _) => Ok(id),
+        (Ok(None), _) => Err("cursor-agent create-chat returned no id".into()),
+        (Err(_), _) => Err("cursor-agent create-chat does not answer".into()),
+    }
 }
 
 /// Lists agents as `dir/ws/slug` rows. `scope` of `Some((dir, ws))` limits to one

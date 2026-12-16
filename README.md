@@ -390,8 +390,7 @@ tab to move it: the order is kept in the agent records (`agents/<name>.toml`), s
 `⌘W` only stops the agent and keeps its tab.
 
 Agents are looked up on `PATH`, then where their installers put them: `~/.local/bin`,
-and inside the Codex app. Cursor's terminal agent is not part of the Cursor app:
-`curl https://cursor.com/install -fsS | bash`.
+inside the Codex app, and among the Cursor app's data.
 
 Settings hold the theme, and whether going to a workspace or a tab starts its agent.
 Claude follows the theme (`"theme": "auto"`, for that session only), unless your own

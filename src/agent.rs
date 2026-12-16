@@ -334,6 +334,13 @@ pub fn find_program(
         places.push(resources.join("codex-cli/bin/codex"));
         places.push(resources.join("codex"));
     }
+    if kind == AgentKind::Cursor {
+        // The copy the Cursor app downloads for itself.
+        places.push(home.join(
+            "Library/Application Support/Cursor/User/globalStorage/\
+             anysphere.cursor-agent-worker/agent-cli/.local/bin/cursor-agent",
+        ));
+    }
     // The agent starts in another directory, where a relative path means nothing.
     if let Some(found) = places.into_iter().find(|p| p.is_absolute() && runs(p)) {
         return Ok(found);
@@ -346,8 +353,7 @@ pub fn find_program(
             "codex is not installed. Install the Codex app, or run:\n  npm install -g @openai/codex"
         }
         AgentKind::Cursor => {
-            "cursor-agent is not installed. The Cursor app is only the editor; its terminal \
-             agent is installed separately:\n  curl https://cursor.com/install -fsS | bash"
+            "cursor-agent is not installed. Install it with:\n  curl https://cursor.com/install -fsS | bash"
         }
     }
     .to_string())
@@ -649,6 +655,11 @@ mod tests {
         executable(&new);
         assert_eq!(find(AgentKind::Codex), Ok(new));
 
+        let own = home
+            .join("Library/Application Support/Cursor/User/globalStorage")
+            .join("anysphere.cursor-agent-worker/agent-cli/.local/bin/cursor-agent");
+        executable(&own);
+        assert_eq!(find(AgentKind::Cursor), Ok(own));
         let local = home.join(".local/bin/cursor-agent");
         executable(&local);
         assert_eq!(find(AgentKind::Cursor), Ok(local.clone()));

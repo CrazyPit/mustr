@@ -1577,23 +1577,55 @@ fn agent_open_says_how_to_install_a_missing_agent() {
         .stderr(contains("https://cursor.com/install"));
 }
 
-#[test]
+/// Opens a cursor agent with a stand-in `cursor-agent`, which is not on PATH.
 #[cfg(unix)]
-fn agent_open_finds_an_agent_outside_path() {
+fn open_cursor(cli: &Cli, body: &str) -> assert_cmd::assert::Assert {
     use std::os::unix::fs::PermissionsExt;
-    let cli = with_project();
     cli.cmd().args(["w", "add", "tb-1"]).assert().success();
     let home = cli._tmp.path().join("home");
     let exe = home.join(".local/bin/cursor-agent");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::write(&exe, "#!/bin/sh\necho \"chat-$1\"\n").unwrap();
+    std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     cli.cmd()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
         .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
         .args(["--agent", "cursor"])
+        .timeout(std::time::Duration::from_secs(20))
         .assert()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_cursor_that_prints_its_chat_and_hangs_still_opens() {
+    let cli = with_project();
+    let body = "[ \"$1\" = create-chat ] || { echo \"opened $2\"; exit; }
+echo 'A new version is available'; echo chat-1; exec sleep 600";
+    open_cursor(&cli, body)
+        .success()
+        .stdout(contains("opened chat-1"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_cursor_that_makes_no_chat_is_an_error() {
+    let cli = with_project();
+    open_cursor(&cli, "echo 'no network' >&2; exit 3")
+        .failure()
+        .stderr(contains("no network"))
+        .stderr(contains("create-chat failed (exit status: 3)"));
+    let cli = with_project();
+    open_cursor(&cli, "exit 0")
+        .failure()
+        .stderr(contains("returned no id"));
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_open_finds_an_agent_outside_path() {
+    let cli = with_project();
+    open_cursor(&cli, "echo \"chat-$1\"")
         .success()
         .stdout(contains("chat---resume"));
     let record = cli.root.join("projects/proj/main/tb-1/agents/main.toml");
