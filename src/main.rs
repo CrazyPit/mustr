@@ -17,6 +17,7 @@ use mustr::dir;
 use mustr::mount;
 use mustr::project;
 use mustr::render::humanize_age;
+use mustr::setup;
 use mustr::slug::slugify;
 use mustr::source;
 use mustr::status::{self, GlobalStatus, ProjectStatus, Status, WorkspaceStatus};
@@ -89,6 +90,9 @@ enum Command {
         #[arg(long, conflicts_with = "value")]
         unset: bool,
     },
+    /// Put the installed app's `mustr` on PATH and teach coding agents to use it
+    /// (the app does this each time it starts)
+    Setup,
     /// Open coding agents in a workspace
     #[command(alias = "a")]
     Agent {
@@ -125,6 +129,9 @@ enum AgentCommand {
         /// Only claude reports it
         #[arg(long)]
         track: bool,
+        /// Open it in the mustr app instead of this terminal, and return at once
+        #[arg(long, conflicts_with = "track")]
+        gui: bool,
     },
     /// Report an agent's activity (called by the hooks `open --track` installs)
     #[command(hide = true)]
@@ -153,7 +160,7 @@ enum AgentCommand {
     Rm {
         /// Agent address `[[dir/]ws/]slug`
         address: String,
-        /// Skip the confirmation prompt
+        /// Stop it if it runs, and skip the confirmation prompt
         #[arg(
             short = 'f',
             long = "force",
@@ -274,7 +281,7 @@ enum WorkspaceCommand {
         /// Delete permanently instead of moving to trash
         #[arg(long)]
         permanent: bool,
-        /// Skip the confirmation prompt
+        /// Stop running agents, and skip the confirmation prompt
         #[arg(
             short = 'f',
             long = "force",
@@ -447,12 +454,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     {
         return mark_activity(state);
     }
+    if let Some(Command::Setup) = &cli.command {
+        return run_setup();
+    }
     let store = Store::new(resolve_root());
     store.ensure()?;
     let ctx = current_context(&store);
     let command = cli.command.unwrap_or(Command::Status);
     match command {
         Command::Status => print_status(&store, &ctx),
+        Command::Setup => unreachable!("handled above"),
         Command::Project { command } => run_project(&store, &ctx, command),
         Command::Dir { project, command } => run_dir(&store, &ctx, project, command),
         Command::Workspace { project, command } => run_workspace(&store, &ctx, project, command),
@@ -535,6 +546,7 @@ fn run_agent(
             kind,
             prompt,
             track,
+            gui,
         } => {
             // Default address is the `main` agent in the cwd/-w workspace.
             let address = address.unwrap_or_else(|| "main".to_string());
@@ -551,6 +563,9 @@ fn run_agent(
             let kind = AgentKind::parse(&kind_name).ok_or_else(|| {
                 format!("unknown agent type '{kind_name}' (claude, codex, cursor)")
             })?;
+            if gui {
+                return open_in_gui(store, &project, &dir, &ws, kind, &slug, prompt.as_deref());
+            }
             let agent = agent::resolve(store, &project, &dir, &ws, kind, &slug)?;
             open_agent(store, &project, &dir, &ws, &agent, prompt.as_deref(), track)?;
         }
@@ -566,6 +581,8 @@ fn run_agent(
         }
         AgentCommand::Rm { address, force } => {
             let (dir, ws, slug) = resolve_agent(ctx, &project, workspace, &address)?;
+            let pid = agent::running(store, &project, &dir, &ws, &slug, process_alive);
+            stop_or_refuse(pid.map(|pid| (slug.clone(), pid)), force)?;
             if !force && !confirm_removal(&format!("agent '{slug}' in {ws}"))? {
                 println!("Aborted.");
                 return Ok(());
@@ -578,6 +595,90 @@ fn run_agent(
             let a = agent::rename(store, &project, &dir, &ws, &slug, &new_slug)?;
             println!("Renamed agent {slug} → {}", a.slug);
         }
+    }
+    Ok(())
+}
+
+/// Asks the mustr app to open the agent, starting the app if need be.
+fn open_in_gui(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    ws: &str,
+    kind: AgentKind,
+    slug: &str,
+    prompt: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(pid) = agent::running(store, project, dir, ws, slug, process_alive) {
+        return Err(format!("agent '{slug}' is already running (pid {pid})").into());
+    }
+    let agent = agent::request_start(store, project, dir, ws, kind, slug, prompt)?;
+    let what = format!("{} '{slug}' in {project}/{dir}/{ws}", agent.kind.as_str());
+    if wake_app() {
+        println!("Opening {what} in the mustr app");
+    } else {
+        println!("{what} will open when the mustr app runs");
+    }
+    Ok(())
+}
+
+/// Whether the mustr app runs, after starting it in the background if it did not.
+fn wake_app() -> bool {
+    // The app would look at the default root, not at this one.
+    if !cfg!(target_os = "macos") || std::env::var_os("MUSTR_ROOT").is_some() {
+        return false;
+    }
+    let succeeds = |cmd: &mut std::process::Command| {
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // -a: this may run inside the app, and pgrep leaves out its own ancestors.
+    if succeeds(std::process::Command::new("pgrep").args(["-ax", "mustr-app"])) {
+        return true;
+    }
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize());
+    let mut open = std::process::Command::new("open");
+    open.arg("-g");
+    match exe.as_deref().ok().and_then(setup::bundle_of) {
+        Some(app) => open.arg(app),
+        None => open.args(["-b", "dev.mustr.app"]),
+    };
+    succeeds(&mut open)
+}
+
+/// Stops `running` agents when `force`d; otherwise they are a reason to refuse.
+fn stop_or_refuse(
+    running: impl IntoIterator<Item = (String, u32)>,
+    force: bool,
+) -> Result<(), Box<dyn Error>> {
+    for (slug, pid) in running {
+        if !force {
+            return Err(
+                format!("agent '{slug}' is running (pid {pid}); pass --force to stop it").into(),
+            );
+        }
+        if !agent::terminate(pid, Duration::from_secs(3)) {
+            return Err(format!("agent '{slug}' (pid {pid}) does not stop").into());
+        }
+    }
+    Ok(())
+}
+
+/// Links the command and the skill of the app this binary is in.
+fn run_setup() -> Result<(), Box<dyn Error>> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let app = setup::bundle_of(&exe).ok_or("setup works only from inside mustr.app")?;
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let agents = [claude_home(), codex_home(), home.join(".cursor")];
+    for (path, outcome) in setup::run(app, &home, &agents)? {
+        let note = match outcome {
+            setup::Outcome::Linked => "linked",
+            setup::Outcome::Unchanged => "up to date",
+            setup::Outcome::Taken => "left alone, it is not mustr's",
+        };
+        println!("{}: {note}", path.display());
     }
     Ok(())
 }
@@ -1198,6 +1299,9 @@ fn run_workspace(
                 println!("Aborted.");
                 return Ok(());
             }
+            // Without a workspace there is nothing to stop, and `remove` says so.
+            let running = agent::running_in(store, &project, &dir, &slug, process_alive);
+            stop_or_refuse(running.unwrap_or_default(), force)?;
             match workspace::remove(store, &project, &dir, &slug, permanent)? {
                 Removal::Deleted => println!("Deleted workspace {dir}/{slug}"),
                 Removal::Trashed { slug: final_slug } if final_slug == slug => {

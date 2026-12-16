@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>mustr</title>
+  <!-- Apple's grid: an 824-point body on a 1024 canvas, with room for the shadow. -->
+  <defs>
+    <path id="body" d="M640.58 100.00C722.19 100.00 763.00 100.00 803.38 114.13C854.88 132.15 891.85 169.12 909.87 220.62C924.00 261.00 924.00 301.81 924.00 383.42L924.00 640.58C924.00 722.19 924.00 763.00 909.87 803.38C891.85 854.88 854.88 891.85 803.38 909.87C763.00 924.00 722.19 924.00 640.58 924.00L383.42 924.00C301.81 924.00 261.00 924.00 220.62 909.87C169.12 891.85 132.15 854.88 114.13 803.38C100.00 763.00 100.00 722.19 100.00 640.58L100.00 383.42C100.00 301.81 100.00 261.00 114.13 220.62C132.15 169.12 169.12 132.15 220.62 114.13C261.00 100.00 301.81 100.00 383.42 100.00Z"/>
+    <path id="moustache" d="M512 572C552 506 652 500 700 566C728 606 786 600 814 536C848 640 762 742 636 736C574 732 528 702 512 652C496 702 450 732 388 736C262 742 176 640 210 536C238 600 296 606 324 566C372 500 472 506 512 572Z"/>
+    <g id="prompt" fill="none" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"><path d="M316 296L408 372L316 448"/><path d="M608 438H722"/></g>
+    <clipPath id="clip"><use href="#body"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#43e6c5"/><stop offset="1" stop-color="#078580"/></linearGradient>
+    <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b464a"/><stop offset="1" stop-color="#0a1518"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".6"/><stop offset=".35" stop-color="#fff" stop-opacity=".09"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="12"/></filter>
+  </defs>
+  <use href="#body" y="12" opacity=".3" filter="url(#drop)"/>
+  <use href="#body" fill="url(#bg)"/>
+  <g clip-path="url(#clip)">
+    <use href="#prompt" y="10" stroke="#013c3c" opacity=".25" filter="url(#soft)"/>
+    <use href="#prompt" stroke="#fff"/>
+    <use href="#moustache" y="18" fill="#013c3c" opacity=".35" filter="url(#soft)"/>
+    <use href="#moustache" fill="url(#hair)"/>
+    <use href="#body" fill="none" stroke="url(#rim)" stroke-width="5"/>
+  </g>
+</svg>

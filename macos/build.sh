@@ -2,6 +2,7 @@
 # Builds macos/build/mustr.app. Needs the Command Line Tools and rustup; no Xcode.
 #   ./build.sh            release build
 #   ./build.sh debug      adds the scripted test driver (see Sources/TestDriver.swift)
+# APP=<path> puts the bundle there instead. To install, see install.sh and dmg.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE="${1:-release}"
@@ -18,8 +19,8 @@ TARGET="$(cargo metadata --manifest-path ../Cargo.toml --format-version 1 --no-d
 
 NAME=mustr.app
 [[ "$MODE" == debug ]] && NAME=mustr-debug.app
-APP="build/$NAME"
-if pgrep -f "^$PWD/$APP/Contents/MacOS/" >/dev/null; then
+APP="${APP:-$PWD/build/$NAME}"
+if pgrep -af "^$APP/Contents/MacOS/" >/dev/null; then
   echo "$APP is running. Quit it first: its agents use the files inside." >&2
   exit 1
 fi
@@ -38,10 +39,12 @@ swiftc "${FLAGS[@]}" -swift-version 5 -target arm64-apple-macos14.0 -module-name
 
 cp "$TARGET/mustr" "$APP/Contents/Helpers/mustr"
 cp Resources/Info.plist "$APP/Contents/"
-cp Resources/launch.sh "$APP/Contents/Resources/"
-[[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp -R Resources/launch.sh Resources/AppIcon.icns Resources/skills "$APP/Contents/Resources/"
+VERSION="$(sed -nE 's/^version = "(.*)"/\1/p' ../Cargo.toml | head -1)"
+plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$(git rev-list --count HEAD 2>/dev/null || echo 1)" "$APP/Contents/Info.plist"
 [[ "$MODE" == debug ]] && plutil -replace CFBundleIdentifier -string dev.mustr.app.debug "$APP/Contents/Info.plist"
 [[ "$MODE" == release ]] && strip -x "$APP/Contents/MacOS/mustr-app"
 codesign --force --sign - "$APP/Contents/Helpers/mustr"
 codesign --force --sign - "$APP"
-echo "built $PWD/$APP ($(du -sh "$APP" | cut -f1))"
+echo "built $APP ($(du -sh "$APP" | cut -f1))"

@@ -7,6 +7,7 @@ pub mod error;
 pub mod mount;
 pub mod project;
 pub mod render;
+pub mod setup;
 pub mod slug;
 pub mod source;
 pub mod status;

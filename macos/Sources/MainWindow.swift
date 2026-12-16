@@ -37,6 +37,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var unseen: Set<String> = []
     /// Agents that ended here, so going back to them does not start them again.
     private var ended: Set<String> = []
+    /// Agents whose start requests are being taken.
+    private var starting: Set<String> = []
     /// Waits for the user to settle on a workspace before starting its agent.
     private var opening: DispatchWorkItem?
     private var reportedError: String?
@@ -216,6 +218,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         unseen.formIntersection(alive)
         render()
+        for (project, ws) in ordered {
+            for agent in ws.agents where agent.startRequested { startRequested(agent, in: ws, project) }
+        }
         // The agent on screen was removed and another one took its place.
         if currentAgent?.id != shown { openShown() }
     }
@@ -342,7 +347,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func opensByItself(_ agent: Agent) -> Bool {
-        Settings.opensAgents && agent.pid == nil && sessions[agent.id] == nil && !ended.contains(agent.id)
+        // A requested one starts with its prompt, so not from here.
+        Settings.opensAgents && !agent.startRequested && agent.pid == nil && sessions[agent.id] == nil && !ended.contains(agent.id)
     }
 
     /// Starts the agent on screen, if it should start by itself. Passing through
@@ -415,6 +421,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ended.remove(id)
         sessions[id] = view
         render()
+    }
+
+    /// Opens an agent that `mustr agent open --gui` asked for, without leaving the
+    /// one on screen.
+    private func startRequested(_ agent: Agent, in ws: Workspace, _ project: Project) {
+        guard starting.insert(agent.id).inserted else { return }
+        var args = ws.target(in: project.slug)
+        args["agent"] = agent.id
+        Mustr.shared.call("take_start", args, as: StartRequest.self) { [weak self] result in
+            guard let self else { return }
+            self.starting.remove(agent.id)
+            switch result {
+            case .failure(let error): self.show(error)
+            case .success(let request):
+                guard request.taken, let (project, ws) = self.store.snapshot.find(ws.id),
+                    let now = ws.agents.first(where: { $0.id == agent.id })
+                else { return }
+                // What a failed start left on screen gives way.
+                if now.pid == nil, self.sessions[now.id] != nil { self.close(now, in: ws, project) }
+                self.open(now, in: ws, project, prompt: request.prompt)
+            }
+        }
     }
 
     private func exited(_ id: String) {

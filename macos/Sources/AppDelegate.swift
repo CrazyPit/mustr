@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main = MainWindowController()
         NSApp.mainMenu = makeMenu()
         main.start()
+        Mustr.shared.setUpCommand()
         NSApp.activate(ignoringOtherApps: true)
         #if DEBUG
             TestDriver.start(main)

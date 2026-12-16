@@ -1634,6 +1634,78 @@ fn agent_open_finds_an_agent_outside_path() {
 }
 
 #[test]
+fn agent_open_gui_leaves_a_request_for_the_app() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let open = |extra: &[&str]| {
+        cli.cmd()
+            .args(["agent", "open", "-p", "proj", "-w", "tb-1", "--gui"])
+            .args(extra)
+            .assert()
+    };
+    open(&["-t", "codex", "-m", "do it"])
+        .success()
+        .stdout(contains("codex 'main' in proj/main/tb-1 will open"));
+    let agents = cli.root.join("projects/proj/main/tb-1/agents");
+    let record = std::fs::read_to_string(agents.join("main.toml")).unwrap();
+    assert!(record.contains("kind = \"codex\""), "{record}");
+    let request = std::fs::read_dir(&agents)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "start"))
+        .unwrap();
+    let request = std::fs::read_to_string(request).unwrap();
+    assert_eq!(request, "prompt = \"do it\"\n");
+
+    std::fs::write(agents.join("main.lock"), std::process::id().to_string()).unwrap();
+    open(&[]).failure().stderr(contains("already running"));
+    open(&["--track"]).failure();
+}
+
+#[test]
+#[cfg(unix)]
+fn removing_what_runs_needs_force() {
+    for rm in [&["w", "rm", "tb-1"][..], &["a", "rm", "tb-1/main"]] {
+        let cli = with_project();
+        cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+        let ws = cli.root.join("projects/proj/main/tb-1");
+        write_agent(&ws, "main", "sid");
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        std::fs::write(ws.join("agents/main.lock"), child.id().to_string()).unwrap();
+        let rm = || {
+            let mut cmd = cli.cmd();
+            cmd.args(rm).args(["-p", "proj"]);
+            cmd
+        };
+        rm().assert()
+            .failure()
+            .stderr(contains("agent 'main' is running").and(contains("--force")));
+        assert!(child.try_wait().unwrap().is_none(), "it still runs");
+        assert!(ws.join("agents/main.toml").exists());
+
+        let waiter = std::thread::spawn(move || child.wait().unwrap());
+        rm().arg("-f").assert().success();
+        assert!(!waiter.join().unwrap().success());
+        assert!(!ws.join("agents/main.toml").exists());
+    }
+}
+
+#[test]
+fn setup_works_only_from_the_app() {
+    let cli = Cli::new();
+    cli.cmd()
+        .env("HOME", cli._tmp.path())
+        .arg("setup")
+        .assert()
+        .failure()
+        .stderr(contains("only from inside mustr.app"));
+    assert!(!cli.root.exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn agent_open_track_reports_a_failed_agent() {
     let cli = with_project();

@@ -80,16 +80,92 @@ pub fn resolve(
     if path.is_file() {
         return read_record(&path, slug);
     }
-    let agent = Agent {
+    let agent = new_record(kind, slug);
+    write_record(&path, &agent)?;
+    Ok(agent)
+}
+
+fn new_record(kind: AgentKind, slug: &str) -> Agent {
+    Agent {
         id: uuid::Uuid::now_v7().to_string(),
         slug: slug.to_string(),
         kind,
         session_id: None,
         order: None,
         created_at: now_rfc3339(),
+    }
+}
+
+/// A request to open an agent in the GUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRequest {
+    /// What the session starts working on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// Like [`resolve`], and asks the GUI to open the agent. The GUI watches for
+/// these, or finds them the next time it runs.
+pub fn request_start(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    workspace: &str,
+    kind: AgentKind,
+    slug: &str,
+    prompt: Option<&str>,
+) -> Result<Agent> {
+    ensure_workspace(store, project, dir, workspace)?;
+    let path = store.agent_manifest_path(project, dir, workspace, slug);
+    let existing = path.is_file();
+    let agent = if existing {
+        read_record(&path, slug)?
+    } else {
+        new_record(kind, slug)
     };
-    write_record(&path, &agent)?;
+    let request = store.agent_start_path(project, dir, workspace, &agent.id);
+    let raw = toml::to_string_pretty(&StartRequest {
+        prompt: prompt.map(str::to_string),
+    })
+    .map_err(|source| Error::TomlWrite {
+        path: request.clone(),
+        source,
+    })?;
+    // The request first: the GUI may open a new agent the moment it sees one, and
+    // must not do that without the prompt.
+    atomic_write(&request, &raw)?;
+    if !existing {
+        write_record(&path, &agent)?;
+    }
     Ok(agent)
+}
+
+/// Whether the agent waits for the GUI to open it.
+pub fn start_requested(store: &Store, project: &str, dir: &str, workspace: &str, id: &str) -> bool {
+    store
+        .agent_start_path(project, dir, workspace, id)
+        .is_file()
+}
+
+/// Takes the request to open the agent, if there is one. Only one taker gets it.
+pub fn take_start(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    workspace: &str,
+    id: &str,
+) -> Result<Option<StartRequest>> {
+    let path = store.agent_start_path(project, dir, workspace, id);
+    let mine = path.with_extension(format!("start.{}.taken", std::process::id()));
+    match std::fs::rename(&path, &mine) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::io(&path, e)),
+    }
+    let raw = std::fs::read_to_string(&mine).map_err(|e| Error::io(&mine, e));
+    let _ = std::fs::remove_file(&mine);
+    let request = toml::from_str(&raw?).map_err(|source| Error::TomlRead { path, source })?;
+    Ok(Some(request))
 }
 
 /// Records the agent's session id (after minting or discovery).
@@ -191,8 +267,27 @@ pub fn remove(store: &Store, project: &str, dir: &str, workspace: &str, slug: &s
     let _ = std::fs::remove_file(store.agent_lock_path(project, dir, workspace, slug));
     if let Ok(id) = id {
         crate::activity::clear(store, project, dir, workspace, &id);
+        let _ = std::fs::remove_file(store.agent_start_path(project, dir, workspace, &id));
     }
     Ok(())
+}
+
+/// The workspace's running agents, as `(slug, pid)`.
+pub fn running_in(
+    store: &Store,
+    project: &str,
+    dir: &str,
+    workspace: &str,
+    is_alive: impl Fn(u32) -> bool,
+) -> Result<Vec<(String, u32)>> {
+    let agents = list(store, project, dir, workspace)?;
+    Ok(agents
+        .into_iter()
+        .filter_map(|a| {
+            let pid = running(store, project, dir, workspace, &a.slug, &is_alive)?;
+            Some((a.slug, pid))
+        })
+        .collect())
 }
 
 /// Every agent across a project's workspaces (trash excluded), as
@@ -629,6 +724,49 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_start_request_is_taken_once_and_survives_a_rename() {
+        let (_tmp, store) = setup();
+        let ask = |slug: &str, prompt| {
+            request_start(&store, "proj", "main", "ws", AgentKind::Codex, slug, prompt).unwrap()
+        };
+        let take = |id: &str| take_start(&store, "proj", "main", "ws", id).unwrap();
+        let asked = |id: &str| start_requested(&store, "proj", "main", "ws", id);
+
+        let a = ask("main", Some("fix \"it\"\nnow"));
+        assert_eq!(
+            list(&store, "proj", "main", "ws").unwrap(),
+            std::slice::from_ref(&a)
+        );
+        assert!(asked(&a.id));
+        rename(&store, "proj", "main", "ws", "main", "review").unwrap();
+        let prompt = take(&a.id).unwrap().prompt;
+        assert_eq!(prompt.as_deref(), Some("fix \"it\"\nnow"));
+        assert!(!asked(&a.id));
+        assert_eq!(take(&a.id), None);
+
+        // An existing agent keeps its record; the last request counts.
+        ask("review", Some("one"));
+        assert_eq!(ask("review", None).id, a.id);
+        assert_eq!(take(&a.id), Some(StartRequest { prompt: None }));
+
+        ask("review", None);
+        remove(&store, "proj", "main", "ws", "review").unwrap();
+        assert!(!asked(&a.id), "nothing is left to start");
+    }
+
+    #[test]
+    fn running_in_lists_only_live_agents() {
+        let (_tmp, store) = setup();
+        for slug in ["a", "b", "c"] {
+            resolve(&store, "proj", "main", "ws", AgentKind::Claude, slug).unwrap();
+        }
+        write_lock(&store, "proj", "main", "ws", "a", 1).unwrap();
+        write_lock(&store, "proj", "main", "ws", "c", 3).unwrap();
+        let live = running_in(&store, "proj", "main", "ws", |pid| pid == 3).unwrap();
+        assert_eq!(live, [("c".to_string(), 3)]);
     }
 
     #[test]

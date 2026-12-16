@@ -14,6 +14,8 @@ struct Agent: Codable, Equatable {
     /// The live pid holding the agent, wherever it was started.
     let pid: Int32?
     let activity: Activity?
+    /// Someone asked to open it here: `mustr agent open --gui`.
+    let startRequested: Bool
 }
 
 struct Workspace: Codable, Equatable {
@@ -64,6 +66,12 @@ struct Created: Codable {
     let slug: String
 }
 
+struct StartRequest: Codable {
+    /// False when another app took it first.
+    let taken: Bool
+    let prompt: String
+}
+
 struct MustrError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -99,6 +107,23 @@ final class Mustr {
     func call(_ op: String, _ args: [String: Any], then: @escaping (Error?) -> Void) {
         call(op, args, as: Ignored.self) { result in
             if case .failure(let error) = result { then(error) } else { then(nil) }
+        }
+    }
+
+    /// Installed, the app puts the `mustr` command on PATH and the skill where coding
+    /// agents look for it. Not from a disk image or a build folder, which go away.
+    func setUpCommand() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let app = Bundle.main.bundlePath
+        guard app.hasPrefix("/Applications/") || app.hasPrefix(home + "/Applications/") else { return }
+        queue.async { [binary] in
+            let setup = Process()
+            setup.executableURL = URL(fileURLWithPath: binary)
+            setup.arguments = ["setup"]
+            do {
+                try setup.run()
+                setup.waitUntilExit()
+            } catch { NSLog("mustr setup: %@", error.localizedDescription) }
         }
     }
 

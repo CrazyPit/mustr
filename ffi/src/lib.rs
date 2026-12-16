@@ -84,6 +84,12 @@ enum Request {
         name: String,
         kind: String,
     },
+    /// Takes the request to open the agent, given its id; only one caller gets it.
+    TakeStart {
+        #[serde(flatten)]
+        target: Target,
+        agent: String,
+    },
     /// Stops the agent first if it runs.
     RemoveAgent {
         #[serde(flatten)]
@@ -131,6 +137,8 @@ struct AgentView {
     /// The live pid holding the agent, wherever it was started.
     pid: Option<u32>,
     activity: Option<&'static str>,
+    /// Someone asked the app to open it.
+    start_requested: bool,
 }
 
 fn handle(store: &Store, request: Request) -> Outcome<Value> {
@@ -231,6 +239,14 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
                 .map_err(text)?;
             Ok(json!({ "slug": a.slug }))
         }
+        Request::TakeStart { target: t, agent } => {
+            let taken =
+                agent::take_start(store, &t.project, &t.dir, &t.workspace, &agent).map_err(text)?;
+            Ok(json!({
+                "taken": taken.is_some(),
+                "prompt": taken.and_then(|s| s.prompt).unwrap_or_default(),
+            }))
+        }
         Request::RemoveAgent { target: t, agent } => {
             let pid = agent::running(
                 store,
@@ -307,6 +323,7 @@ fn agent_view(store: &Store, project: &str, dir: &str, ws: &str, a: agent::Agent
             .and_then(|_| activity::read(store, project, dir, ws, &a.id))
             .map(|s| s.as_str()),
         pid,
+        start_requested: agent::start_requested(store, project, dir, ws, &a.id),
         id: a.id,
         slug: a.slug,
         session_id: a.session_id,
@@ -374,14 +391,11 @@ fn add_workspace(
 /// Moving a workspace changes its path, which would pull the working directory
 /// out from under a live agent.
 fn ensure_stopped(store: &Store, t: &Target) -> Outcome<()> {
-    let agents = agent::list(store, &t.project, &t.dir, &t.workspace).map_err(text)?;
-    for a in agents {
-        let slug = &a.slug;
-        if agent::running(store, &t.project, &t.dir, &t.workspace, slug, process_alive).is_some() {
-            return Err(format!("agent '{slug}' is running, stop it first"));
-        }
+    let running = agent::running_in(store, &t.project, &t.dir, &t.workspace, process_alive);
+    match running.map_err(text)?.first() {
+        Some((slug, _)) => Err(format!("agent '{slug}' is running, stop it first")),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A name nobody uses for another agent of `kind`: `codex`, then `codex-2`, …
@@ -615,6 +629,29 @@ mod tests {
         root.ok(t("remove_agent", "agent", "review"));
         root.err(t("remove_agent", "agent", "review"));
         root.err(t("add_agent", "name", "!!!"));
+    }
+
+    #[test]
+    fn a_requested_start_shows_up_and_is_taken_once() {
+        let root = Root::new();
+        root.ok(json!({"op": "add_project", "name": "p"}));
+        root.ok(json!({"op": "add_workspace", "project": "p", "name": "x", "agent": "claude"}));
+        let shown = || {
+            let snap = root.ok(json!({"op": "snapshot"}));
+            snap["projects"][0]["workspaces"][0]["agents"][0].clone()
+        };
+        assert_eq!(shown()["start_requested"], false);
+        let store = root.store();
+        let kind = AgentKind::Claude;
+        agent::request_start(&store, "p", "main", "x", kind, "main", Some("go")).unwrap();
+        assert_eq!(shown()["start_requested"], true);
+        let take = json!({"op": "take_start", "project": "p", "dir": "main", "workspace": "x", "agent": shown()["id"]});
+        assert_eq!(
+            root.ok(take.clone()),
+            json!({"taken": true, "prompt": "go"})
+        );
+        assert_eq!(root.ok(take), json!({"taken": false, "prompt": ""}));
+        assert_eq!(shown()["start_requested"], false);
     }
 
     #[test]

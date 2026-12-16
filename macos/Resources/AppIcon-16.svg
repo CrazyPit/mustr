@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>mustr, 16 px</title>
+  <!-- AppIcon.svg redrawn on the 16-pixel grid, so that it stays sharp. -->
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#43e6c5"/><stop offset="1" stop-color="#078580"/></linearGradient></defs>
+  <rect x="1" y="1.5" width="14" height="14" rx="3.2" opacity=".22"/>
+  <rect x="1" y="1" width="14" height="14" rx="3.2" fill="url(#bg)"/>
+  <path d="M4.4 3.6L6.3 5.5L4.4 7.4" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="9" y="6" width="3" height="1.5" fill="#fff"/>
+  <path d="M8 9.6C8.6 8.8 10.2 8.8 11 9.6C11.8 10.2 12.6 9.8 13 8.9C13.6 11.2 12 12.1 10 12.1C9 12.1 8.3 11.7 8 11C7.7 11.7 7 12.1 6 12.1C4 12.1 2.4 11.2 3 8.9C3.4 9.8 4.2 10.2 5 9.6C5.8 8.8 7.4 8.8 8 9.6Z" fill="#12252a"/>
+</svg>

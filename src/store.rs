@@ -103,6 +103,14 @@ impl Store {
             .join(format!("{id}.state"))
     }
 
+    /// Path to a request to open an agent in the GUI (see
+    /// [`crate::agent::request_start`]). Named by id, like the state.
+    pub fn agent_start_path(&self, project: &str, dir: &str, ws: &str, id: &str) -> PathBuf {
+        self.workspace_path(project, dir, ws)
+            .join("agents")
+            .join(format!("{id}.start"))
+    }
+
     /// Creates the root and `projects/` directory if missing. Idempotent.
     pub fn ensure(&self) -> Result<()> {
         let projects = self.projects_dir();

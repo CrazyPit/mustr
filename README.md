@@ -322,7 +322,7 @@ mustr a ls -a               # only running agents (--active)
 mustr a close review        # terminate a running agent (SIGTERM; -f = SIGKILL)
 mustr a close main/login-bug/review   # address any agent by its `a ls` path
 mustr a mv main review      # rename
-mustr a rm review -f        # remove the record (session transcript untouched)
+mustr a rm review -f        # remove the record, stopping the agent if it runs
 ```
 
 Kinds: `claude`, `codex`, `cursor`. A new agent's kind defaults to the project's
@@ -367,9 +367,28 @@ agent on the right. Everything stays interchangeable with the CLI — the app ca
 the `mustr` library and launches agents with `mustr agent open`.
 
 ```bash
-macos/build.sh                  # needs the Command Line Tools and rustup, no Xcode
-open macos/build/mustr.app
+macos/install.sh    # rebuild and reinstall: the app, the command, the agents' skill
+macos/dmg.sh        # macos/build/mustr-<version>.dmg, to install by dragging
+macos/build.sh      # only macos/build/mustr.app
 ```
+
+Building needs the Command Line Tools and rustup, no Xcode; Apple silicon only. The
+app goes to `/Applications`. Each time it starts from there it runs `mustr setup`,
+which links the command to `~/.local/bin/mustr` (have that on your `PATH`) and the
+skill into `~/.claude`, `~/.codex` and `~/.cursor`, if you use them. Links follow the
+app, and files of your own are left alone. The image is not notarized: on another
+Mac allow the first start in System Settings → Privacy & Security.
+
+Everything done from the command line shows up in the app at once. To open an agent
+in the app rather than in your terminal:
+
+```bash
+mustr agent open --gui -w login-bug -m "Fix the login redirect"
+```
+
+It opens in a tab in the background; if the app is closed, it starts. The skill
+teaches agents to do the same, so you can ask one to set up a workspace for a ticket
+and put another agent to work there.
 
 | Keys | |
 |---|---|
