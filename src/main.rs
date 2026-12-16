@@ -625,6 +625,7 @@ fn open_agent(
         )
         .into());
     }
+    let exe = find_program(agent.kind)?;
     let cwd = store.workspace_path(project, dir, ws);
     let codex_session = |since: &str| {
         let others: Vec<String> = agent::list(store, project, dir, ws)?
@@ -646,7 +647,7 @@ fn open_agent(
         },
         AgentKind::Cursor => match &agent.session_id {
             Some(id) => (true, Some(id.clone())),
-            None => (true, Some(cursor_create_chat(&cwd)?)),
+            None => (true, Some(cursor_create_chat(&exe, &cwd)?)),
         },
         AgentKind::Codex => match &agent.session_id {
             Some(id) => (true, Some(id.clone())),
@@ -684,7 +685,7 @@ fn open_agent(
         if resume { "resuming" } else { "starting" },
         agent.kind.as_str()
     );
-    let mut child = std::process::Command::new(&program)
+    let mut child = std::process::Command::new(&exe)
         .args(&args)
         .current_dir(&cwd)
         .env(
@@ -728,9 +729,23 @@ fn codex_home() -> PathBuf {
     PathBuf::from(home).join(".codex")
 }
 
+/// The agent's CLI, wherever it is installed.
+fn find_program(kind: AgentKind) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    agent::find_program(
+        kind,
+        std::env::var_os("PATH").as_deref(),
+        std::path::Path::new(&home),
+        std::path::Path::new("/Applications"),
+    )
+}
+
 /// Creates a fresh empty cursor chat and returns its id.
-fn cursor_create_chat(cwd: &std::path::Path) -> Result<String, Box<dyn Error>> {
-    let out = std::process::Command::new("cursor-agent")
+fn cursor_create_chat(
+    exe: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<String, Box<dyn Error>> {
+    let out = std::process::Command::new(exe)
         .arg("create-chat")
         .current_dir(cwd)
         .output()

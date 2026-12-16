@@ -132,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item("New Agent…", #selector(Main.newAgent(_:)), "t", to: main),
             item("Next Agent", #selector(Main.nextAgent(_:)), "]", [.command, .shift], to: main),
             item("Rename Agent…", #selector(Main.renameAgent(_:)), to: main),
-            item("Remove Agent…", #selector(Main.removeAgent(_:)), to: main),
+            item("Remove Agent", #selector(Main.removeAgent(_:)), to: main),
         ])
         let window = NSMenuItem()
         window.submenu = NSMenu(title: "Window")

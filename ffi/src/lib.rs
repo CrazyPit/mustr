@@ -4,6 +4,7 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use mustr::agent::{self, AgentKind, process_alive};
 use mustr::config::{Config, ProjectConfig};
@@ -83,6 +84,7 @@ enum Request {
         name: String,
         kind: String,
     },
+    /// Stops the agent first if it runs.
     RemoveAgent {
         #[serde(flatten)]
         target: Target,
@@ -230,17 +232,18 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
             Ok(json!({ "slug": a.slug }))
         }
         Request::RemoveAgent { target: t, agent } => {
-            if agent::running(
+            let pid = agent::running(
                 store,
                 &t.project,
                 &t.dir,
                 &t.workspace,
                 &agent,
                 process_alive,
-            )
-            .is_some()
+            );
+            if let Some(pid) = pid
+                && !agent::terminate(pid, Duration::from_secs(3))
             {
-                return Err(format!("agent '{agent}' is running, stop it first"));
+                return Err(format!("agent '{agent}' (pid {pid}) does not stop"));
             }
             agent::remove(store, &t.project, &t.dir, &t.workspace, &agent).map_err(text)?;
             Ok(Value::Null)
@@ -582,7 +585,6 @@ mod tests {
             with(json!({"op": "trash_workspace"})),
             with(json!({"op": "move_workspace", "to": "pinned"})),
             with(json!({"op": "rename_workspace", "name": "y", "description": ""})),
-            with(json!({"op": "remove_agent", "agent": "main"})),
         ] {
             assert!(root.err(request).contains("is running"));
         }
@@ -613,6 +615,24 @@ mod tests {
         root.ok(t("remove_agent", "agent", "review"));
         root.err(t("remove_agent", "agent", "review"));
         root.err(t("add_agent", "name", "!!!"));
+    }
+
+    #[test]
+    fn removing_a_running_agent_stops_it() {
+        let root = Root::new();
+        root.ok(json!({"op": "add_project", "name": "p"}));
+        root.ok(json!({"op": "add_workspace", "project": "p", "name": "x", "agent": "claude"}));
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let store = root.store();
+        agent::write_lock(&store, "p", "main", "x", "main", child.id()).unwrap();
+        let waiter = std::thread::spawn(move || child.wait().unwrap());
+        root.ok(json!({"op": "remove_agent", "project": "p", "dir": "main", "workspace": "x", "agent": "main"}));
+        assert!(!waiter.join().unwrap().success());
+        assert!(agent::list(&store, "p", "main", "x").unwrap().is_empty());
+        assert!(!store.agent_lock_path("p", "main", "x", "main").exists());
     }
 
     #[test]

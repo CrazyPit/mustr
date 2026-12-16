@@ -3,8 +3,10 @@
 //! double-launch with its own pid lock (agent-agnostic) since most agents have
 //! no live-instance registry.
 
+use std::ffi::OsStr;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -308,6 +310,83 @@ pub fn command(
     (program.to_string(), args)
 }
 
+/// Where an agent's CLI is: on `path` (the value of `PATH`), else where its
+/// installer puts it. The Codex app links its CLI into `/usr/local/bin`, and a
+/// later version moved the file, so that link may point nowhere. `apps` is
+/// `/Applications`. The error says how to install it.
+pub fn find_program(
+    kind: AgentKind,
+    path: Option<&OsStr>,
+    home: &Path,
+    apps: &Path,
+) -> std::result::Result<PathBuf, String> {
+    let name = match kind {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Cursor => "cursor-agent",
+    };
+    let mut places: Vec<PathBuf> = path
+        .map(|p| std::env::split_paths(p).map(|d| d.join(name)).collect())
+        .unwrap_or_default();
+    places.push(home.join(".local/bin").join(name));
+    if kind == AgentKind::Codex {
+        let resources = apps.join("Codex.app/Contents/Resources");
+        places.push(resources.join("codex-cli/bin/codex"));
+        places.push(resources.join("codex"));
+    }
+    // The agent starts in another directory, where a relative path means nothing.
+    if let Some(found) = places.into_iter().find(|p| p.is_absolute() && runs(p)) {
+        return Ok(found);
+    }
+    Err(match kind {
+        AgentKind::Claude => {
+            "claude is not installed. Install it with:\n  curl -fsSL https://claude.ai/install.sh | bash"
+        }
+        AgentKind::Codex => {
+            "codex is not installed. Install the Codex app, or run:\n  npm install -g @openai/codex"
+        }
+        AgentKind::Cursor => {
+            "cursor-agent is not installed. The Cursor app is only the editor; its terminal \
+             agent is installed separately:\n  curl https://cursor.com/install -fsS | bash"
+        }
+    }
+    .to_string())
+}
+
+/// Whether `path` leads to a file that can be executed.
+fn runs(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
+/// Stops `pid` and waits until it is gone: asks first, and after `patience`
+/// insists. Returns whether it is gone.
+pub fn terminate(pid: u32, patience: Duration) -> bool {
+    for (signal, wait) in [
+        (libc::SIGTERM, patience),
+        (libc::SIGKILL, Duration::from_secs(1)),
+    ] {
+        if !process_alive(pid) {
+            return true;
+        }
+        // SAFETY: plain signal to a pid that `process_alive` found positive.
+        unsafe { libc::kill(pid as libc::pid_t, signal) };
+        let end = Instant::now() + wait;
+        while process_alive(pid) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    !process_alive(pid)
+}
+
 /// Writes the run lock with the live child `pid`.
 pub fn write_lock(
     store: &Store,
@@ -536,6 +615,75 @@ mod tests {
             command(AgentKind::Codex, true, Some("x"), None),
             ("codex".into(), vec!["resume".into(), "x".into()])
         );
+    }
+
+    #[cfg(unix)]
+    fn executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finds_programs_on_path_then_where_installers_put_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let (home, apps, bin) = (t.join("home"), t.join("apps"), t.join("bin"));
+        let path = std::env::join_paths(["rel".into(), bin.clone()]).unwrap();
+        let find = |kind| find_program(kind, Some(&path), &home, &apps);
+
+        // A link to nowhere and a file that cannot run do not count.
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(t.join("gone"), bin.join("codex")).unwrap();
+        std::fs::write(bin.join("claude"), "").unwrap();
+        assert!(find(AgentKind::Codex).unwrap_err().contains("npm install"));
+        assert!(find(AgentKind::Claude).unwrap_err().contains("claude.ai"));
+        assert!(find(AgentKind::Cursor).unwrap_err().contains("cursor.com"));
+
+        let old = apps.join("Codex.app/Contents/Resources/codex");
+        executable(&old);
+        assert_eq!(find(AgentKind::Codex), Ok(old));
+        let new = apps.join("Codex.app/Contents/Resources/codex-cli/bin/codex");
+        executable(&new);
+        assert_eq!(find(AgentKind::Codex), Ok(new));
+
+        let local = home.join(".local/bin/cursor-agent");
+        executable(&local);
+        assert_eq!(find(AgentKind::Cursor), Ok(local.clone()));
+        assert_eq!(
+            find_program(AgentKind::Cursor, None, &home, &apps),
+            Ok(local)
+        );
+        let first = bin.join("cursor-agent");
+        executable(&first);
+        assert_eq!(find(AgentKind::Cursor), Ok(first), "PATH wins");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn terminate_asks_then_insists() {
+        use std::io::Read;
+        for script in [
+            "echo; exec sleep 60",
+            "trap '' TERM; echo; while :; do sleep 1; done",
+        ] {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            // It prints once its trap is set.
+            let mut out = child.stdout.take().unwrap();
+            out.read_exact(&mut [0]).unwrap();
+            let pid = child.id();
+            // A dead child counts as alive until its parent collects it.
+            let reaper = std::thread::spawn(move || child.wait());
+            assert!(terminate(pid, Duration::from_millis(300)));
+            reaper.join().unwrap().unwrap();
+            assert!(terminate(pid, Duration::ZERO), "already gone");
+        }
     }
 
     #[test]

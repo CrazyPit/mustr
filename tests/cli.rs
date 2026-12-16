@@ -1563,6 +1563,46 @@ fn agent_mark_writes_state_only_for_a_tracked_agent() {
 
 #[test]
 #[cfg(unix)]
+fn agent_open_says_how_to_install_a_missing_agent() {
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    cli.cmd()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", cli._tmp.path())
+        .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
+        .args(["--agent", "cursor"])
+        .assert()
+        .failure()
+        .stderr(contains("cursor-agent is not installed"))
+        .stderr(contains("https://cursor.com/install"));
+}
+
+#[test]
+#[cfg(unix)]
+fn agent_open_finds_an_agent_outside_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = with_project();
+    cli.cmd().args(["w", "add", "tb-1"]).assert().success();
+    let home = cli._tmp.path().join("home");
+    let exe = home.join(".local/bin/cursor-agent");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "#!/bin/sh\necho \"chat-$1\"\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    cli.cmd()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .args(["agent", "open", "-p", "proj", "-w", "tb-1"])
+        .args(["--agent", "cursor"])
+        .assert()
+        .success()
+        .stdout(contains("chat---resume"));
+    let record = cli.root.join("projects/proj/main/tb-1/agents/main.toml");
+    let record = std::fs::read_to_string(record).unwrap();
+    assert!(record.contains("chat-create-chat"), "{record}");
+}
+
+#[test]
+#[cfg(unix)]
 fn agent_open_track_reports_a_failed_agent() {
     let cli = with_project();
     cli.cmd().args(["w", "add", "tb-1"]).assert().success();

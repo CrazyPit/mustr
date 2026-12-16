@@ -478,18 +478,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let (project, ws) = current, let agent = agent(in: ws) { askToClose(agent, in: ws, project) }
     }
 
-    /// Stops a running agent and keeps its tab. One that does not run has only the
-    /// tab left to close.
+    /// Stops the agent and keeps its tab.
     private func askToClose(_ agent: Agent, in ws: Workspace, _ project: Project) {
         let text: String
         switch agent.activity {
-        case _ where agent.pid == nil:
-            // Still starting, or failed to resume: only the terminal goes.
-            if agent.sessionId != nil, sessions[agent.id] != nil { return close(agent, in: ws, project) }
-            // Codex names its sessions itself and mustr may not know the name yet.
-            // The others have nothing to lose without one, so no question either.
-            if agent.sessionId == nil, agent.kind != "codex" { return remove(agent, in: ws, project) }
-            return askToRemove(agent, in: ws, project)
+        case _ where agent.pid == nil: return close(agent, in: ws, project)
         case .idle, .done: return close(agent, in: ws, project)
         case .working, .waiting: text = "It is in the middle of a turn. The session is kept."
         case nil: text = "\(agent.kind) does not report whether it is working. The session is kept."
@@ -559,12 +552,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
         }
-        let close = ActionItem("Close Agent") { [weak self] in self?.askToClose(agent, in: ws, project) }
         let session = ActionItem("Copy \(agent.kind.capitalized) Session ID") { copy(agent.sessionId ?? "") }
         session.isEnabled = agent.sessionId != nil
         return [
             ActionItem("Rename Agent…") { [weak self] in self?.askToRename(agent, in: ws, project) },
-            close,
+            ActionItem("Remove Agent") { [weak self] in self?.askToRemove(agent, in: ws, project) },
             .separator(),
             ActionItem("Copy Agent ID") { copy(agent.id) },
             session,
@@ -575,13 +567,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let (project, ws) = current, let agent = agent(in: ws) { askToRemove(agent, in: ws, project) }
     }
 
+    /// Takes the agent out of the workspace, its tab included.
     private func askToRemove(_ agent: Agent, in ws: Workspace, _ project: Project) {
-        ask("Remove \(agent.slug)?", "Its transcript stays with \(agent.kind), but mustr forgets it.", button: "Remove") {
-            [weak self] in self?.remove(agent, in: ws, project)
+        // Without a session there is nothing to lose, so no question either. Codex
+        // names its sessions itself, and mustr may not know the name yet.
+        if agent.pid == nil, agent.sessionId == nil, agent.kind != "codex" {
+            return remove(agent, in: ws, project)
         }
+        let state = agent.pid == nil ? "" : "It is running and will be stopped. "
+        ask(
+            "Remove \(agent.slug) from \(ws.slug)?",
+            state + "Its transcript stays with \(agent.kind), but mustr forgets it.", button: "Remove"
+        ) { [weak self] in self?.remove(agent, in: ws, project) }
     }
 
     private func remove(_ agent: Agent, in ws: Workspace, _ project: Project) {
+        // The terminal first, or it would show the agent dying.
+        if sessions[agent.id] != nil { close(agent, in: ws, project) }
         var args = ws.target(in: project.slug)
         args["agent"] = agent.slug
         change("remove_agent", args)
@@ -762,9 +764,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch item.action {
         case #selector(openAgent): return currentAgent.map { $0.pid == nil && sessions[$0.id] == nil } ?? (current != nil)
         case #selector(closeAgent) where NSApp.keyWindow !== window: return true
-        case #selector(closeAgent): return currentAgent != nil
-        case #selector(removeAgent): return currentAgent.map { $0.pid == nil } ?? false
-        case #selector(renameAgent): return currentAgent != nil
+        case #selector(closeAgent): return currentAgent.map { $0.pid != nil || sessions[$0.id] != nil } ?? false
+        case #selector(removeAgent), #selector(renameAgent): return currentAgent != nil
         case #selector(nextAgent): return (current?.workspace.agents.count ?? 0) > 1
         case #selector(goToWorkspace): return item.tag <= ordered.count
         case #selector(renameWorkspace), #selector(revealWorkspace), #selector(copyPath),

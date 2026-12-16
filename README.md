@@ -386,9 +386,12 @@ not touched. Codex and Cursor show only whether they run.
 
 The tabs are the workspace's agents, and the buttons on the right add one. Drag a
 tab to move it: the order is kept in the agent records (`agents/<name>.toml`), so
-`mustr agent ls` follows it. A tab's menu renames or closes its agent and copies its id.
-Closing a running agent stops it and keeps the tab; closing one that does not run
-removes it, after a question if it may have a session.
+`mustr agent ls` follows it. A tab's menu renames its agent, removes it from the workspace, and copies its id.
+`⌘W` only stops the agent and keeps its tab.
+
+Agents are looked up on `PATH`, then where their installers put them: `~/.local/bin`,
+and inside the Codex app. Cursor's terminal agent is not part of the Cursor app:
+`curl https://cursor.com/install -fsS | bash`.
 
 Settings hold the theme, and whether going to a workspace or a tab starts its agent.
 Claude follows the theme (`"theme": "auto"`, for that session only), unless your own
