@@ -148,6 +148,14 @@ final class TerminalView: NSView, NSTextInputClient {
         ghostty_surface_set_focus(surface, firstResponder && window?.isKeyWindow == true)
     }
 
+    /// Tells the program that the user is not here. It hears of changes only, so one
+    /// that started in the background would think they are watching.
+    func reportAbsence() {
+        guard let surface, window?.firstResponder !== self || window?.isKeyWindow != true else { return }
+        ghostty_surface_set_focus(surface, true)
+        ghostty_surface_set_focus(surface, false)
+    }
+
     override var acceptsFirstResponder: Bool { true }
 
     override func becomeFirstResponder() -> Bool {

@@ -235,6 +235,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                     }
                 }
                 if agent.activity == .working { unseen.remove(agent.id) }
+                // Cursor asks for attention only if it knows that nobody looks.
+                if agent.kind == "cursor", agent.activity == .working, was.activity != .working {
+                    sessions[agent.id]?.reportAbsence()
+                }
             }
         }
         // Agents and workspaces can be removed from the command line too.
@@ -440,6 +444,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 guard let self, self.told[id] == nil, let (p, ws) = self.store.snapshot.find(ws.id),
                     let agent = ws.agents.first(where: { $0.id == id }), !self.isOnScreen(agent, in: ws)
                 else { return }
+                // Cursor's hooks tell the rest, but not that it asks for something.
+                if agent.kind == "cursor", agent.activity != nil {
+                    if body != "Cursor is waiting for you" { self.mark(.waiting, agent: id, in: ws.id) }
+                    return
+                }
                 self.unseen.insert(id)
                 self.notifier.post(
                     workspace: ws.id, title: p.path(to: ws).joined(separator: " / "),
@@ -458,11 +467,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         var now = Activity(codexTitle: title)
         // Before its first turn there is nothing to tell.
         if now == .idle { now = told[id] == nil ? .idle : .done }
-        guard now != .idle, told[id] != now, let (project, ws) = store.snapshot.find(workspace) else { return }
+        guard now != .idle, told[id] != now else { return }
         told[id] = now
+        mark(now, agent: id, in: workspace)
+    }
+
+    private func mark(_ activity: Activity, agent id: String, in workspace: String) {
+        guard let (project, ws) = store.snapshot.find(workspace) else { return }
         var args = ws.target(in: project.slug)
         args["agent"] = id
-        args["activity"] = now.rawValue
+        args["activity"] = activity.rawValue
         // Only a dot is at stake, and the next change tries again.
         Mustr.shared.call("mark_agent", args) { [weak self] _ in self?.store.refresh() }
     }

@@ -397,7 +397,9 @@ number on the Dock icon is that of the orange workspaces.
 Claude reports its state through hooks that `mustr agent open --track` passes for that
 session only; your settings files are not touched. Codex shows it in the title of its
 terminal, so that works only in the app, and not if you changed `tui.terminal_title`.
-Cursor only sends notifications, which count as `done`.
+Cursor reports through `.cursor/hooks.json` in the workspace folder, which the app adds
+to; it runs nothing for agents started outside mustr. Cursor tells that it waits for you
+only while its tab is not in focus: walk away from a question, and it looks like work.
 
 The tabs are the workspace's agents, and the buttons on the right add one. Drag a
 tab to move it: the order is kept in the agent records (`agents/<name>.toml`), so

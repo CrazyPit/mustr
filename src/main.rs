@@ -129,7 +129,7 @@ enum AgentCommand {
     /// Report an agent's activity (called by the hooks `open --track` installs)
     #[command(hide = true)]
     Mark {
-        /// idle, working, waiting or done
+        /// idle, working, waiting or done; resumed is working if it was waiting
         state: String,
     },
     /// List the project's agents (across all workspaces)
@@ -653,10 +653,14 @@ fn run_setup() -> Result<(), Box<dyn Error>> {
 
 /// Records the activity a hook reported. Does nothing outside a tracked agent.
 fn mark_activity(state: &str) -> Result<(), Box<dyn Error>> {
+    let path = std::env::var_os(activity::STATE_ENV).map(PathBuf::from);
+    if state == "resumed" {
+        return Ok(path.map_or(Ok(()), |p| activity::resume(&p))?);
+    }
     let activity =
         Activity::parse(state).ok_or_else(|| format!("unknown agent activity '{state}'"))?;
-    if let Some(path) = std::env::var_os(activity::STATE_ENV) {
-        activity::mark(std::path::Path::new(&path), activity)?;
+    if let Some(path) = path {
+        activity::mark(&path, activity)?;
     }
     Ok(())
 }
@@ -751,6 +755,12 @@ fn open_agent(
                 activity::claude_settings(&mustr, theme),
             ],
         );
+    }
+    if track && agent.kind == AgentKind::Cursor {
+        // Without them it works as well, only its state stays unknown.
+        if let Err(e) = activity::install_cursor_hooks(&cwd, &std::env::current_exe()?) {
+            eprintln!("warning: cannot follow what cursor does: {e}");
+        }
     }
     eprintln!(
         "{} {} '{slug}'",
