@@ -17,7 +17,9 @@ final class TerminalView: NSView, NSTextInputClient {
     /// The program asked for attention (OSC 9 / 777).
     var onNotification: ((_ title: String, _ body: String) -> Void)?
 
-    private(set) var title = ""
+    var onTitle: ((String) -> Void)?
+
+    private(set) var title = "" { didSet { if title != oldValue { onTitle?(title) } } }
     private var surface: ghostty_surface_t?
     private var cellSize = NSSize(width: 8, height: 16)
     private var cursor = NSCursor.iBeam

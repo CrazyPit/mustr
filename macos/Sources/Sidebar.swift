@@ -1,36 +1,41 @@
 import AppKit
 
-/// What a workspace's dot shows, most urgent first.
+/// What an agent is up to, most urgent first. A dot stands for the most urgent one.
 enum Status: Int, Comparable {
     case waiting, finished, working, open, stopped
 
     static func < (a: Status, b: Status) -> Bool { a.rawValue < b.rawValue }
 
-    var color: NSColor? {
+    /// It asks for something, or has an answer nobody has seen.
+    var needsUser: Bool { self == .waiting || self == .finished }
+
+    var color: NSColor { needsUser ? .systemOrange : self == .working ? .systemBlue : .secondaryLabelColor }
+
+    /// Nothing if there is nothing to know.
+    var label: String? {
         switch self {
-        case .waiting: return .systemOrange
-        case .finished: return .systemGreen
-        case .working: return .systemBlue
-        case .open: return .secondaryLabelColor
-        case .stopped: return nil
+        case .waiting: return "waiting"
+        case .finished: return "done"
+        case .working: return "working"
+        case .open, .stopped: return nil
         }
     }
 
-    var label: String? {
-        switch self {
-        case .waiting: return "Waiting for you"
-        case .finished: return "Finished"
-        case .working: return "Working…"
-        case .open, .stopped: return nil
-        }
+    /// Such as "1 waiting, 2 done".
+    static func summary(_ states: [Status]) -> String {
+        [.waiting, .finished, .working].compactMap { (kind: Status) in
+            let count = states.filter { $0 == kind }.count
+            return count == 0 ? nil : "\(count) \(kind.label!)"
+        }.joined(separator: ", ")
     }
 }
 
 enum SidebarRow: Equatable {
-    /// `status` is for what is folded away under the header.
-    case project(slug: String, name: String, folded: Bool, status: Status)
+    /// `states` are those of the agents folded away under the header.
+    case project(slug: String, name: String, folded: Bool, states: [Status])
     /// `only`: it is shown as its project, which has no header then.
-    case workspace(id: String, name: String, detail: String, status: Status, index: Int, only: Bool)
+    /// `states` are those of its agents that have something to tell.
+    case workspace(id: String, name: String, about: String?, states: [Status], index: Int, only: Bool)
     /// Parts a project without a header from the one above.
     case gap(before: String)
 
@@ -185,16 +190,16 @@ final class Sidebar: NSViewController, NSTableViewDataSource, NSTableViewDelegat
             return new
         }
         switch rows[row] {
-        case .project(let slug, let name, let folded, let status):
+        case .project(let slug, let name, let folded, let states):
             let view = cell(ProjectCell.self)
-            view.show(name, folded: folded, status: status)
+            view.show(name, folded: folded, states: states)
             view.onAdd = { [weak self] in self?.onNewWorkspace?(slug) }
             view.onFold = { [weak self] in self?.onFold?(slug) }
             return view
         case .gap: return nil
-        case .workspace(_, let name, let detail, let status, let index, _):
+        case .workspace(_, let name, let about, let states, let index, _):
             let view = cell(WorkspaceCell.self)
-            view.show(name: name, detail: detail, status: status, index: index)
+            view.show(name: name, about: about, states: states, index: index)
             return view
         }
     }
@@ -388,15 +393,15 @@ private final class ProjectCell: NamedCell {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ name: String, folded: Bool, status: Status) {
+    func show(_ name: String, folded: Bool, states: [Status]) {
         label.stringValue = name
-        self.status = status
+        status = states.min() ?? .stopped
         let hint = folded ? "Show workspaces" : "Hide workspaces"
         fold.image = NSImage(
             systemSymbolName: folded ? "chevron.right" : "chevron.down", accessibilityDescription: hint)?
             .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
         fold.toolTip = hint
-        dot.toolTip = status.label
+        dot.toolTip = Status.summary(states)
         paint()
     }
 
@@ -406,7 +411,7 @@ private final class ProjectCell: NamedCell {
         // Only what there is to know about: running quietly is not.
         dot.isHidden = status.label == nil
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            dot.layer?.backgroundColor = status.color?.cgColor
+            dot.layer?.backgroundColor = status.color.cgColor
         }
     }
 
@@ -426,6 +431,9 @@ private final class WorkspaceCell: NamedCell {
     private let detail = NSTextField(labelWithString: "")
     private let hint = NSTextField(labelWithString: "")
     private var status = Status.stopped
+    /// The name moves to the middle when there is no line under it.
+    private lazy var alone = name.centerYAnchor.constraint(equalTo: centerYAnchor)
+    private lazy var above = name.topAnchor.constraint(equalTo: topAnchor, constant: 5)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -434,6 +442,7 @@ private final class WorkspaceCell: NamedCell {
         name.font = .systemFont(ofSize: 13, weight: .medium)
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
+        detail.allowsDefaultTighteningForTruncation = true
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.setContentHuggingPriority(.required, for: .horizontal)
@@ -452,7 +461,7 @@ private final class WorkspaceCell: NamedCell {
             dot.widthAnchor.constraint(equalToConstant: 8),
             dot.heightAnchor.constraint(equalToConstant: 8),
             name.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
-            name.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            above,
             name.trailingAnchor.constraint(lessThanOrEqualTo: hint.leadingAnchor, constant: -6),
             detail.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             detail.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1),
@@ -464,12 +473,17 @@ private final class WorkspaceCell: NamedCell {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(name: String, detail: String, status: Status, index: Int) {
+    func show(name: String, about: String?, states: [Status], index: Int) {
+        let summary = Status.summary(states)
         self.name.stringValue = name
-        self.detail.stringValue = status.label ?? detail
-        self.status = status
+        detail.stringValue = summary
+        toolTip = about
+        status = states.min() ?? .stopped
+        above.isActive = false
+        alone.isActive = summary.isEmpty
+        above.isActive = !summary.isEmpty
         hint.stringValue = index <= 9 ? "⌘\(index)" : ""
-        setAccessibilityLabel([name, status.label].compactMap { $0 }.joined(separator: ", "))
+        setAccessibilityLabel(summary.isEmpty ? name : name + ", " + summary)
         needsDisplay = true
         paint()
     }
@@ -481,10 +495,7 @@ private final class WorkspaceCell: NamedCell {
 
     private func paint() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            dot.layer?.backgroundColor = status.color?.cgColor
-            dot.layer?.borderColor = NSColor.secondaryLabelColor.cgColor
-            dot.layer?.borderWidth = status.color == nil ? 1 : 0
-            detail.textColor = status == .waiting ? .systemOrange : .secondaryLabelColor
+            dot.layer?.backgroundColor = status.color.cgColor
         }
     }
 }

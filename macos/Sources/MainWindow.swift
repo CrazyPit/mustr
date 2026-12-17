@@ -39,6 +39,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var shownAgent: [String: String] = [:]
     /// Agents that finished while nobody was looking.
     private var unseen: Set<String> = []
+    /// What agents said they do through their terminals, those that do.
+    private var told: [String: Activity] = [:]
     /// Agents that ended here, so going back to them does not start them again.
     private var ended: Set<String> = []
     /// Agents whose start requests are being taken.
@@ -267,26 +269,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         for p in store.snapshot.projects {
             let hidden = isFolded(p)
             if p.only == nil {
-                let status = hidden ? p.workspaces.map(status(of:)).min() ?? .stopped : .stopped
-                rows.append(.project(slug: p.slug, name: p.name, folded: hidden, status: status))
+                let agents = hidden ? p.workspaces.flatMap(\.agents).map(status(of:)) : []
+                rows.append(.project(slug: p.slug, name: p.name, folded: hidden, states: agents.filter { $0.label != nil }))
             }
             for ws in p.workspaces where !hidden {
                 index += 1
-                let kinds = agentKinds.compactMap { kind -> String? in
-                    let count = ws.agents.filter { $0.kind == kind }.count
-                    return count == 0 ? nil : count == 1 ? kind : "\(kind) ×\(count)"
-                }.joined(separator: ", ")
                 rows.append(
                     .workspace(
-                        id: ws.id, name: p.path(to: ws).last!, detail: ws.description ?? (kinds.isEmpty ? "No agent yet" : kinds),
-                        status: status(of: ws),
+                        id: ws.id, name: p.path(to: ws).last!, about: ws.description,
+                        states: ws.agents.map(status(of:)).filter { $0.label != nil },
                         index: index, only: p.only != nil))
             }
         }
         sidebar.show(rows, selected: selected)
         renderHeader()
         renderContent()
-        let waiting = ordered.filter { status(of: $0.workspace) == .waiting }.count
+        let waiting = ordered.filter { status(of: $0.workspace).needsUser }.count
         NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil
     }
 
@@ -435,10 +433,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
         let id = agent.id
         view.onExit = { [weak self] in self?.exited(id) }
+        if agent.kind == "codex" { view.onTitle = { [weak self] in self?.codexTitle($0, agent: id, in: ws.id) } }
         if agent.kind != "claude" {
-            // Claude reports through hooks; the others only send notifications.
+            // For those that report nothing else.
             view.onNotification = { [weak self] title, body in
-                guard let self, let (p, ws) = self.store.snapshot.find(ws.id),
+                guard let self, self.told[id] == nil, let (p, ws) = self.store.snapshot.find(ws.id),
                     let agent = ws.agents.first(where: { $0.id == id }), !self.isOnScreen(agent, in: ws)
                 else { return }
                 self.unseen.insert(id)
@@ -449,8 +448,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             }
         }
         ended.remove(id)
+        told[id] = nil
         sessions[id] = view
         render()
+    }
+
+    /// Titles change with every turn of the spinner, so most say nothing new.
+    private func codexTitle(_ title: String, agent id: String, in workspace: String) {
+        var now = Activity(codexTitle: title)
+        // Before its first turn there is nothing to tell.
+        if now == .idle { now = told[id] == nil ? .idle : .done }
+        guard now != .idle, told[id] != now, let (project, ws) = store.snapshot.find(workspace) else { return }
+        told[id] = now
+        var args = ws.target(in: project.slug)
+        args["agent"] = id
+        args["activity"] = now.rawValue
+        // Only a dot is at stake, and the next change tries again.
+        Mustr.shared.call("mark_agent", args) { [weak self] _ in self?.store.refresh() }
     }
 
     /// Opens an agent that `mustr agent open --gui` asked for, without leaving the

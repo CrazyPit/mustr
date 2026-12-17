@@ -3,7 +3,23 @@ import MustrFFI
 
 // What the mustr library reports. See ffi/src/lib.rs for the source of truth.
 
-enum Activity: String, Codable { case idle, working, waiting, done }
+enum Activity: String, Codable {
+    case idle, working, waiting, done
+
+    /// What Codex says with the title of its terminal: a spinner while it works, and
+    /// "Action Required" when it asks for something. Otherwise nothing is going on,
+    /// which is how a turn ends, one stopped with Escape too. Its hooks miss that,
+    /// and ask the user to trust them first.
+    init(codexTitle title: String) {
+        if title.contains("Action Required") {
+            self = .waiting
+        } else if let first = title.unicodeScalars.first, (0x2801...0x28FF).contains(first.value) {
+            self = .working
+        } else {
+            self = .idle
+        }
+    }
+}
 
 struct Agent: Codable, Equatable {
     let id: String

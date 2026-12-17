@@ -272,7 +272,7 @@ private final class TabView: NSView {
     func show(_ new: Tab, selected: Bool) {
         tab = new
         isSelected = selected
-        let state = tab.status.label ?? (tab.status == .stopped ? "Closed" : "Open")
+        let state = tab.status.label?.capitalized ?? (tab.status == .stopped ? "Closed" : "Open")
         toolTip = tab.kind.capitalized + " · " + state
         setAccessibilityLabel([tab.name, tab.kind, state].joined(separator: ", "))
         needsDisplay = true
@@ -332,8 +332,8 @@ private final class TabView: NSView {
         let text = label
         let height = text.size().height
         text.draw(in: NSRect(x: 32, y: (bounds.height - height) / 2, width: bounds.width - 56, height: height))
-        if tab.status.label != nil, let color = tab.status.color {
-            color.setFill()
+        if tab.status.label != nil {
+            tab.status.color.setFill()
             NSBezierPath(ovalIn: NSRect(x: bounds.width - 19, y: bounds.midY - 3.5, width: 7, height: 7)).fill()
         }
     }

@@ -99,9 +99,11 @@
             case "rows":
                 print("rows:", main.debugRows.map { row -> String in
                     switch row {
-                    case .project(_, let name, let folded, let status):
-                        return "[\(name)]" + (folded ? " folded \(status)" : "")
-                    case .workspace(_, let name, _, _, let index, _): return "\(index) \(name)"
+                    case .project(_, let name, let folded, let states):
+                        return "[\(name)]" + (folded ? " folded \(Status.summary(states))" : "")
+                    case .workspace(_, let name, let about, let states, let index, _):
+                        return ["\(index) \(name)", about.map { "(\($0))" }, states.isEmpty ? nil : Status.summary(states)]
+                            .compactMap { $0 }.joined(separator: " ")
                     case .gap: return "—"
                     }
                 })

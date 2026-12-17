@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
+use mustr::activity::Activity;
 use mustr::agent::{self, AgentKind, process_alive};
 use mustr::config::{Config, ProjectConfig};
 use mustr::context::Context;
@@ -106,6 +107,14 @@ enum Request {
         #[serde(flatten)]
         target: Target,
         agent: String,
+    },
+    /// Records what an agent does, for kinds whose state the app sees itself.
+    MarkAgent {
+        #[serde(flatten)]
+        target: Target,
+        /// Its id, which a rename does not change.
+        agent: String,
+        activity: String,
     },
     /// Stops the agent first if it runs.
     RemoveAgent {
@@ -266,6 +275,20 @@ fn handle(store: &Store, request: Request) -> Outcome<Value> {
                 "taken": taken.is_some(),
                 "prompt": taken.and_then(|s| s.prompt).unwrap_or_default(),
             }))
+        }
+        Request::MarkAgent {
+            target: t,
+            agent,
+            activity,
+        } => {
+            let state = Activity::parse(&activity)
+                .ok_or_else(|| format!("unknown activity '{activity}'"))?;
+            let agent = agent::find(store, &t.project, &t.workspace, &agent)
+                .map_err(text)?
+                .ok_or_else(|| format!("no agent with id {agent}"))?;
+            let path = store.agent_state_path(&t.project, &t.workspace, &agent.id);
+            activity::mark(&path, state).map_err(text)?;
+            Ok(Value::Null)
         }
         Request::RemoveAgent { target: t, agent } => {
             let pid = agent::running(store, &t.project, &t.workspace, &agent, process_alive);
@@ -643,6 +666,19 @@ mod tests {
                 .extend(extra.as_object().unwrap().clone());
             v
         };
+        root.ok(with(
+            json!({"op": "mark_agent", "agent": id, "activity": "working"}),
+        ));
+        let snap = root.ok(json!({"op": "snapshot"}));
+        let a = &snap["projects"][0]["workspaces"][0]["agents"][0];
+        assert_eq!(a["activity"], "working");
+        root.err(with(
+            json!({"op": "mark_agent", "agent": id, "activity": "busy"}),
+        ));
+        root.err(with(
+            json!({"op": "mark_agent", "agent": "ghost", "activity": "done"}),
+        ));
+
         let trashed = root.err(with(json!({"op": "trash_workspace"})));
         assert!(trashed.contains("is running"));
         // These move nothing.

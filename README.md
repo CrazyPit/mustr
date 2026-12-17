@@ -389,10 +389,15 @@ and put another agent to work there.
 | `⌘↩` · `⌘W` · `⌘T` | open the agent · close it · add another agent |
 | `⇧⌘]` · `⌘B` · `⌘,` | next agent · toggle the sidebar · settings |
 
-The dot shows what the agent is doing: blue works, orange waits for you, green
-finished while you were elsewhere. Claude reports this through hooks that
-`mustr agent open --track` passes for that session only; your settings files are
-not touched. Codex and Cursor show only whether they run.
+A workspace's dot is orange when an agent there waits for you or finished while you
+were elsewhere, blue when agents only work, and grey otherwise. The line under the name
+counts them: `1 waiting, 2 done, 1 working`. What you have seen is not counted. The
+number on the Dock icon is that of the orange workspaces.
+
+Claude reports its state through hooks that `mustr agent open --track` passes for that
+session only; your settings files are not touched. Codex shows it in the title of its
+terminal, so that works only in the app, and not if you changed `tui.terminal_title`.
+Cursor only sends notifications, which count as `done`.
 
 The tabs are the workspace's agents, and the buttons on the right add one. Drag a
 tab to move it: the order is kept in the agent records (`agents/<name>.toml`), so
