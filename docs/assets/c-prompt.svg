@@ -11,4 +11,14 @@
 <rect x="590" y="100" width="62" height="124" fill="#8df3dc"><animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.5;0.5;1" dur="1.1s" repeatCount="indefinite"/></rect>
 <text x="74" y="300" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="34" font-weight="500" text-anchor="start" fill="#7fd8c4" ># a task is a folder: its repos, its notes, its agents.</text>
 <text x="74" y="352" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="34" font-weight="500" text-anchor="start" fill="#7fd8c4" ># drive it from this prompt, from a native window, or from another agent.</text>
+<svg x="1372" y="92" width="156" height="156" viewBox="60 60 904 904">
+  <defs>
+    <path id="ibody" d="M640.58 100.00C722.19 100.00 763.00 100.00 803.38 114.13C854.88 132.15 891.85 169.12 909.87 220.62C924.00 261.00 924.00 301.81 924.00 383.42L924.00 640.58C924.00 722.19 924.00 763.00 909.87 803.38C891.85 854.88 854.88 891.85 803.38 909.87C763.00 924.00 722.19 924.00 640.58 924.00L383.42 924.00C301.81 924.00 261.00 924.00 220.62 909.87C169.12 891.85 132.15 854.88 114.13 803.38C100.00 763.00 100.00 722.19 100.00 640.58L100.00 383.42C100.00 301.81 100.00 261.00 114.13 220.62C132.15 169.12 169.12 132.15 220.62 114.13C261.00 100.00 301.81 100.00 383.42 100.00Z"/>
+    <linearGradient id="ibg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#43e6c5"/><stop offset="1" stop-color="#078580"/></linearGradient>
+    <linearGradient id="ihair" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b464a"/><stop offset="1" stop-color="#0a1518"/></linearGradient>
+  </defs>
+  <use href="#ibody" fill="url(#ibg)"/>
+  <g fill="none" stroke="#fff" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"><path d="M316 296L408 372L316 448"/><path d="M608 438H722"/></g>
+  <path fill="url(#ihair)" d="M512 572C552 506 652 500 700 566C728 606 786 600 814 536C848 640 762 742 636 736C574 732 528 702 512 652C496 702 450 732 388 736C262 742 176 640 210 536C238 600 296 606 324 566C372 500 472 506 512 572Z"/>
+</svg>
 </svg>

@@ -198,8 +198,6 @@ ssh and in any terminal you already like.
 
 ## Install
 
-<img src="docs/assets/icon.png" width="104" align="right" alt="The mustr app icon: a terminal prompt with a moustache.">
-
 You need a Mac with Apple silicon, macOS 14 or later, the Command Line Tools and
 [rustup](https://rustup.rs). Xcode is not needed.
 
