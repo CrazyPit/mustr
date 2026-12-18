@@ -6,10 +6,29 @@
     /// Debug builds only. MUSTR_APP_SCRIPT names the script; output goes to stdout.
     enum TestDriver {
         static func start(_ main: MainWindowController) {
+            setvbuf(stdout, nil, _IOLBF, 0)
+            // MUSTR_APP_FOLLOW names a file to take commands from as they are added
+            // to it, for driving the app by hand.
+            if let path = ProcessInfo.processInfo.environment["MUSTR_APP_FOLLOW"] {
+                Task { @MainActor in
+                    var done = 0
+                    while true {
+                        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+                        // A line without its newline is still being written.
+                        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast()
+                        for line in lines.dropFirst(done) where !line.isEmpty && !line.hasPrefix("#") {
+                            await run(String(line), main)
+                            print("ok: \(line)")
+                        }
+                        done = lines.count
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+                return
+            }
             guard let path = ProcessInfo.processInfo.environment["MUSTR_APP_SCRIPT"],
                 let script = try? String(contentsOfFile: path, encoding: .utf8)
             else { return }
-            setvbuf(stdout, nil, _IOLBF, 0)
             Task { @MainActor in
                 for line in script.split(separator: "\n") where !line.hasPrefix("#") {
                     await run(String(line), main)
