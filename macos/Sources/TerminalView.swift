@@ -532,8 +532,18 @@ final class TerminalView: NSView, NSTextInputClient {
         if !wasComposing, layout != Self.keyboardLayout() { return }
         syncPreedit(clear: wasComposing)
 
+        // Where option is not alt (any layout but the US ones) it still makes no
+        // text on keys such as backspace. Counted as used up there, it would be
+        // dropped and option+backspace would delete one character, not a word.
+        var used = flags
+        if flags.contains(.option),
+            event.characters(byApplyingModifiers: flags)
+                == event.characters(byApplyingModifiers: flags.subtracting(.option))
+        {
+            used.remove(.option)
+        }
         var key = keyEvent(
-            event, event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS, translation: flags)
+            event, event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS, translation: used)
         let committed = keyText ?? []
         if wasComposing, !committed.isEmpty {
             committed.filter { !Self.isControl($0) }.forEach(commit)

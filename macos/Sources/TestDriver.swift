@@ -199,6 +199,34 @@
             case "ctrl":  // ctrl <characters in the active layout> <key code>
                 let p = arg.split(separator: " ").map(String.init)
                 key(p[0], code: UInt16(p[1])!, .control, main)
+            case "chord":  // chord <mods> <key code> <characters, hex> [<same without modifiers>]
+                let p = arg.split(separator: " ").map(String.init)
+                func text(_ hex: String) -> String {
+                    String(String.UnicodeScalarView(hex.split(separator: ",").map { UnicodeScalar(UInt32($0, radix: 16)!)! }))
+                }
+                var mods: NSEvent.ModifierFlags = []
+                for name in p[0].split(separator: "+") {
+                    switch name {
+                    case "alt": mods.insert(.option)
+                    case "cmd": mods.insert(.command)
+                    case "ctrl": mods.insert(.control)
+                    case "shift": mods.insert(.shift)
+                    default: break
+                    }
+                }
+                if [kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_ForwardDelete]
+                    .contains(Int(p[1])!) { mods.insert([.function, .numericPad]) }
+                // Through the run loop, as a real key.
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    NSApp.postEvent(
+                        NSEvent.keyEvent(
+                            with: type, location: .zero, modifierFlags: mods,
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: main.window!.windowNumber, context: nil, characters: text(p[2]),
+                            charactersIgnoringModifiers: text(p.count > 3 ? p[3] : p[2]), isARepeat: false,
+                            keyCode: UInt16(p[1])!)!, atStart: false)
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
             case "screen": print("--- screen\n\(main.debugTerminal?.visibleText() ?? "(no terminal)")\n---")
             case "shot": shot(arg, main.window!)
             case "sheetshot": if let sheet = main.window?.attachedSheet { shot(arg, sheet) }
