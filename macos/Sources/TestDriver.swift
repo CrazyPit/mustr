@@ -246,6 +246,22 @@
                             keyCode: UInt16(p[1])!)!, atStart: false)
                 }
                 try? await Task.sleep(nanoseconds: 300_000_000)
+            case "record":  // record <folder> <frames a second>, or record stop
+                recording?.cancel()
+                recording = nil
+                if arg != "stop" {
+                    let p = arg.split(separator: " ").map(String.init)
+                    let gap = UInt64(1e9 / (Double(p.count > 1 ? p[1] : "2") ?? 2))
+                    try? FileManager.default.createDirectory(atPath: p[0], withIntermediateDirectories: true)
+                    recording = Task { @MainActor in
+                        var frame = 0
+                        while !Task.isCancelled {
+                            shot(p[0] + String(format: "/%05d.png", frame), main.window!, quiet: true)
+                            frame += 1
+                            try? await Task.sleep(nanoseconds: gap)
+                        }
+                    }
+                }
             case "screen": print("--- screen\n\(main.debugTerminal?.visibleText() ?? "(no terminal)")\n---")
             case "shot": shot(arg, main.window!)
             case "sheetshot": if let sheet = main.window?.attachedSheet { shot(arg, sheet) }
@@ -405,7 +421,9 @@
                 s[Int(Double(s.count) * 0.95)], s.last!)
         }
 
-        private static func shot(_ path: String, _ window: NSWindow) {
+        private static var recording: Task<Void, Never>?
+
+        private static func shot(_ path: String, _ window: NSWindow, quiet: Bool = false) {
             guard
                 let image = CGWindowListCreateImage(
                     .null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming])
@@ -420,7 +438,7 @@
             }
             let data = bitmap.representation(using: .png, properties: [:])
             try? data?.write(to: URL(fileURLWithPath: path))
-            print("shot \(path)")
+            if !quiet { print("shot \(path)") }
         }
     }
 
