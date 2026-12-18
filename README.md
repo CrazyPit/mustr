@@ -1,24 +1,19 @@
 <p align="center">
-  <img src="docs/assets/a-roll.svg" width="100%" alt="mustr: a roll call for your coding agents. A roll lists five agents in their workspaces: two working, one waiting for you, one done, one idle.">
+  <img src="docs/assets/c-prompt.svg" width="100%" alt="A terminal prompt: mustr. A task is a folder: its repos, its notes, its agents. Drive it from this prompt, from a native window, or from another agent.">
 </p>
 
-**Any number of repos per task.** A workspace takes two repositories, or five, or none.
-Each arrives as a git worktree or as a plain link. Worktrees are an option here, not the
-thing the tool is built around.
-
-**An agent can call the roll.** The window draws what the `mustr` command writes, so one
-agent can make workspaces, attach repositories and put other agents to work in new tabs.
-The recording below is a single prompt.
-
-**Terminal and native macOS app, one set of files.** Use whichever is closer. They
-cannot disagree, because neither keeps anything to itself.
+```console
+$ mustr --why
+  multi-repo     a task takes any number of repositories, as worktrees or plain links, or none
+  agent-driven   the whole app answers to commands, so one agent can run all the others
+  two faces      a terminal command and a native macOS app, over the same plain files
+```
 
 <p align="center">
   <img src="docs/assets/demo.gif" width="100%" alt="A recording of the mustr app. An agent is given three tickets in one prompt. It creates three workspaces, which appear in the sidebar one by one, and starts an agent in each. The sidebar shows two of them working and one waiting for an answer.">
 </p>
 <p align="center"><sub>
-  One prompt, three tickets. The agent in <code>triage</code> makes three workspaces, gives each the
-  repos it touches and starts Claude Code twice and Cursor once.<br>
+  One prompt, three tickets: an agent makes three workspaces, attaches the repos each needs and starts three more agents.<br>
   Recorded in one take with real agents on sample repositories. Pauses are shortened.
 </sub></p>
 
@@ -129,7 +124,7 @@ No two agents report their state the same way, so mustr reads each differently.
 
 <br clear="right">
 
-## Hand the roll call to an agent
+## Let an agent run it
 
 The app installs a skill for Claude Code, Codex and Cursor that teaches them the
 `mustr` command. From then on this is a prompt that works:
@@ -162,7 +157,7 @@ nothing of the conversation that started it.
   The agent that handed out the work reports what it asked for and where two branches may collide.
 </sub></p>
 
-## The same roll from the terminal
+## The same thing from the terminal
 
 There is no daemon and no database. The command reads and writes `~/.mustr`, and the app
 watches that folder and redraws. Make a workspace in the terminal and it appears in the
@@ -221,4 +216,5 @@ installs the skill for the agents you have. The agents themselves are not part o
 More: [the command line](docs/cli.md) and [the app](docs/app.md).
 
 A personal tool in daily use, at version 0.1. The app is not notarized, so macOS asks
-for permission the first time it starts. [MIT](LICENSE)
+for permission the first time it starts. `mustr --why` at the top of this page is a figure
+of speech, not a flag. [MIT](LICENSE)
