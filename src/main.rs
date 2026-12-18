@@ -607,7 +607,7 @@ fn wake_app() -> bool {
         return true;
     }
     let exe = std::env::current_exe().and_then(|p| p.canonicalize());
-    let mut open = std::process::Command::new("open");
+    let mut open = setup::opener();
     open.arg("-g");
     match exe.as_deref().ok().and_then(setup::bundle_of) {
         Some(app) => open.arg(app),

@@ -26,6 +26,21 @@ pub fn bundle_of(exe: &Path) -> Option<&Path> {
     inside.then_some(app)
 }
 
+/// `open`, which starts the app. It hands its own environment over, and the app
+/// passes it on to every agent, so nothing of the caller's may be left in it:
+/// a proxy set for one agent would otherwise reach all the others.
+pub fn opener() -> std::process::Command {
+    let mut open = std::process::Command::new("/usr/bin/open");
+    open.env_clear();
+    for name in ["HOME", "USER"] {
+        if let Some(value) = std::env::var_os(name) {
+            open.env(name, value);
+        }
+    }
+    open.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    open
+}
+
 /// Links the command into `<home>/.local/bin`, and the skill into each of
 /// `agent_homes` (such as `~/.claude`) that exists.
 pub fn run(app: &Path, home: &Path, agent_homes: &[PathBuf]) -> Result<Vec<(PathBuf, Outcome)>> {
@@ -83,6 +98,18 @@ fn symlink(_: &Path, _: &Path) -> std::io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opener_keeps_nothing_of_the_callers_environment() {
+        // Set for sure in a test run, and not among the three that stay.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let open = opener();
+        assert!(!open.get_envs().any(|(_, value)| value.is_none()));
+        let mut names: Vec<_> = open.get_envs().map(|(name, _)| name.to_owned()).collect();
+        names.sort();
+        names.retain(|name| name != "HOME" && name != "USER");
+        assert_eq!(names, ["PATH"]);
+    }
 
     #[test]
     fn finds_the_bundle_around_a_binary() {

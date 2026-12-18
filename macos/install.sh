@@ -42,7 +42,8 @@ swap() {
   if [[ -z "${MUSTR_INSTALL_DIR:-}" ]]; then
     # A second copy would confuse macOS about which one to open.
     rm -rf "$PWD/build/mustr.app"
-    open "$DEST"
+    # open hands its environment to the app, and the app to every agent in it.
+    env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin open "$DEST"
   fi
   echo "installed $DEST"
 }
