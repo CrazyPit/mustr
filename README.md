@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" width="100%" alt="mustr: a roll call for your coding agents. Next to the app icon, a roll lists five agents in their workspaces: two working, one waiting for you, one done, one idle.">
+  <img src="docs/assets/a-roll.svg" width="100%" alt="mustr: a roll call for your coding agents. A roll lists five agents in their workspaces: two working, one waiting for you, one done, one idle.">
 </p>
 
 **Any number of repos per task.** A workspace takes two repositories, or five, or none.
@@ -202,6 +202,8 @@ ssh and in any terminal you already like.
   install each new build over the app they are running in.
 
 ## Install
+
+<img src="docs/assets/icon.png" width="104" align="right" alt="The mustr app icon: a terminal prompt with a moustache.">
 
 You need a Mac with Apple silicon, macOS 14 or later, the Command Line Tools and
 [rustup](https://rustup.rs). Xcode is not needed.

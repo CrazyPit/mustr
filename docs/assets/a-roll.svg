@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 560" width="1600" height="560" role="img" aria-label="mustr: a roll call for your coding agents. Next to the app icon, a roll lists five agents in their workspaces: two working, one waiting for you, one done, one idle.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 560" width="1600" height="560" role="img" aria-label="mustr: a roll call for your coding agents. A roll lists five agents in their workspaces: two working, one waiting for you, one done, one idle.">
 <rect width="1600" height="560" rx="30" fill="#0c2f2b"/>
-<text x="248" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="176" font-weight="800" letter-spacing="-5.3" fill="#8df3dc">mustr</text>
+<text x="70" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="190" font-weight="800" letter-spacing="-5.7" fill="#8df3dc">mustr</text>
 <text x="78" y="300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="500" text-anchor="start" fill="#cfe9e3" >muster, verb: to call everyone together</text>
 <text x="78" y="342" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="500" text-anchor="start" fill="#cfe9e3" >and count who is present.</text>
 <text x="78" y="452" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" fill="#ffffff" >A roll call for your coding agents.</text>
@@ -9,49 +9,39 @@
 <text x="914" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="800" text-anchor="start" fill="#08211e" >Roll call</text>
 <text x="1506" y="108" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="22" font-weight="500" text-anchor="end" fill="#4c625e" >storefront, 07:42</text>
 <line x1="914" y1="128" x2="1506" y2="128" stroke="#08211e" stroke-width="3"/>
-<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.03;0.06;1" dur="14s" repeatCount="indefinite"/>
+<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.08;0.14;1" dur="9s" repeatCount="indefinite"/>
 <text x="914" y="186" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="500" text-anchor="start" fill="#4c625e" >claude</text>
 <text x="1030" y="186" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="700" text-anchor="start" fill="#08211e" >checkout-latency</text>
 <circle cx="1304" cy="178" r="9" fill="#4a9cf8"/>
 <text x="1324" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="start" fill="#08211e" >working</text>
 </g>
 <line x1="914" y1="208" x2="1506" y2="208" stroke="#c9d6d2" stroke-width="1.5"/>
-<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.08;0.11;1" dur="14s" repeatCount="indefinite"/>
+<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.20;0.26;1" dur="9s" repeatCount="indefinite"/>
 <text x="914" y="252" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="500" text-anchor="start" fill="#4c625e" >cursor</text>
 <text x="1030" y="252" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="700" text-anchor="start" fill="#08211e" >flaky-hold-test</text>
 <circle cx="1304" cy="244" r="9" fill="#f5a623"/>
 <text x="1324" y="252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="start" fill="#08211e" >waiting for you</text>
 </g>
 <line x1="914" y1="274" x2="1506" y2="274" stroke="#c9d6d2" stroke-width="1.5"/>
-<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.13;0.16;1" dur="14s" repeatCount="indefinite"/>
+<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.32;0.38;1" dur="9s" repeatCount="indefinite"/>
 <text x="914" y="318" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="500" text-anchor="start" fill="#4c625e" >claude</text>
 <text x="1030" y="318" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="700" text-anchor="start" fill="#08211e" >cart-total-bug</text>
 <circle cx="1304" cy="310" r="9" fill="#4a9cf8"/>
 <text x="1324" y="318" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="start" fill="#08211e" >working</text>
 </g>
 <line x1="914" y1="340" x2="1506" y2="340" stroke="#c9d6d2" stroke-width="1.5"/>
-<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.18;0.21;1" dur="14s" repeatCount="indefinite"/>
+<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.44;0.50;1" dur="9s" repeatCount="indefinite"/>
 <text x="914" y="384" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="500" text-anchor="start" fill="#4c625e" >codex</text>
 <text x="1030" y="384" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="700" text-anchor="start" fill="#08211e" >payout-retries</text>
 <circle cx="1304" cy="376" r="9" fill="#f5a623"/>
 <text x="1324" y="384" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="start" fill="#08211e" >done</text>
 </g>
 <line x1="914" y1="406" x2="1506" y2="406" stroke="#c9d6d2" stroke-width="1.5"/>
-<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.23;0.26;1" dur="14s" repeatCount="indefinite"/>
+<g><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.56;0.62;1" dur="9s" repeatCount="indefinite"/>
 <text x="914" y="450" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="500" text-anchor="start" fill="#4c625e" >claude</text>
 <text x="1030" y="450" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="700" text-anchor="start" fill="#08211e" >audit-export</text>
 <circle cx="1304" cy="442" r="9" fill="#8a9a97"/>
 <text x="1324" y="450" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="24" font-weight="600" text-anchor="start" fill="#08211e" >at ease</text>
 </g>
 <line x1="914" y1="472" x2="1506" y2="472" stroke="#c9d6d2" stroke-width="1.5"/>
-<svg x="70" y="84" width="158" height="158" viewBox="60 60 904 904">
-  <defs>
-    <path id="ibody" d="M640.58 100.00C722.19 100.00 763.00 100.00 803.38 114.13C854.88 132.15 891.85 169.12 909.87 220.62C924.00 261.00 924.00 301.81 924.00 383.42L924.00 640.58C924.00 722.19 924.00 763.00 909.87 803.38C891.85 854.88 854.88 891.85 803.38 909.87C763.00 924.00 722.19 924.00 640.58 924.00L383.42 924.00C301.81 924.00 261.00 924.00 220.62 909.87C169.12 891.85 132.15 854.88 114.13 803.38C100.00 763.00 100.00 722.19 100.00 640.58L100.00 383.42C100.00 301.81 100.00 261.00 114.13 220.62C132.15 169.12 169.12 132.15 220.62 114.13C261.00 100.00 301.81 100.00 383.42 100.00Z"/>
-    <linearGradient id="ibg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#43e6c5"/><stop offset="1" stop-color="#078580"/></linearGradient>
-    <linearGradient id="ihair" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b464a"/><stop offset="1" stop-color="#0a1518"/></linearGradient>
-  </defs>
-  <use href="#ibody" fill="url(#ibg)"/>
-  <g fill="none" stroke="#fff" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"><path d="M316 296L408 372L316 448"/><path d="M608 438H722"/></g>
-  <path fill="url(#ihair)" d="M512 572C552 506 652 500 700 566C728 606 786 600 814 536C848 640 762 742 636 736C574 732 528 702 512 652C496 702 450 732 388 736C262 742 176 640 210 536C238 600 296 606 324 566C372 500 472 506 512 572Z"/>
-</svg>
 </svg>
